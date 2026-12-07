@@ -58,7 +58,7 @@
   .msg{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 20px 12px 0;padding:10px 13px;border-radius:12px;background:var(--soft)}.user{margin:0 0 12px 20px;background:var(--brand);color:var(--onbrand)}
   .msg ul{padding-left:20px;margin:4px 0}.msg a{color:inherit;text-decoration:underline}.status{font-size:14px;color:var(--muted);padding:0 16px}
   form{border-top:1px solid var(--line);padding:12px;display:flex;gap:8px}input{min-width:0;flex:1;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:8px 12px}.send{padding:8px 14px}button:disabled{opacity:.55;cursor:wait}
-  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
+  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button type="button" class="voice">Voice</button><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
   const $ = (s) => root.querySelector(s);
   if (/^#[\da-f]{6}$/i.test(cfg.brand_color)) {
     host.style.setProperty("--brand", cfg.brand_color);
@@ -121,7 +121,63 @@
   }
   message("assistant", cfg.welcome_message);
   history.forEach((h) => message(h.role, h.content));
+  let stopVoice = null;
+  $(".voice").onclick = async () => {
+    if (stopVoice) { stopVoice(); return; }
+    let context, mic, socket, processor, ended = false, cursor = 0;
+    const playing = new Set();
+    const clearAudio = () => { for (const node of playing) node.stop(); playing.clear(); cursor = 0; };
+    const finish = (message = "") => {
+      if (ended) return;
+      ended = true;
+      processor?.disconnect();
+      mic?.getTracks().forEach(t => t.stop());
+      clearAudio();
+      socket?.close();
+      if (context) context.close().catch(()=>{});
+      $(".voice").textContent = "Voice";
+      $(".status").textContent = message;
+      stopVoice = null;
+    };
+    stopVoice = finish;
+    $(".voice").textContent = "End voice";
+    $(".status").textContent = "Connecting microphone…";
+    try {
+      context = new AudioContext({sampleRate:16000});
+      await context.resume();
+      mic = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}});
+      if (ended) { mic.getTracks().forEach(t=>t.stop()); return; }
+      const url = new URL(api+"/api/widget/voice/"+encodeURIComponent(bot));
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(url);
+      socket.binaryType = "arraybuffer";
+      socket.onclose = e => finish(e.code===1000 ? "Voice session ended." : "Voice disconnected. Check model access or try again.");
+      socket.onmessage = e => {
+        if (ended) return;
+        if (e.data === "ready") {
+          const source = context.createMediaStreamSource(mic);
+          processor = context.createScriptProcessor(2048,1,1);
+          processor.onaudioprocess = event => {
+            if(socket.readyState!==WebSocket.OPEN || socket.bufferedAmount>65536)return;
+            const samples=event.inputBuffer.getChannelData(0);
+            socket.send(Int16Array.from(samples,x=>Math.max(-1,Math.min(1,x))*32767));
+          };
+          source.connect(processor); processor.connect(context.destination);
+          $(".status").textContent = "Listening · microphone on";
+        } else if(e.data==="interrupted") { clearAudio(); }
+        else if(e.data instanceof ArrayBuffer) {
+          const samples=new Int16Array(e.data);
+          const buffer=context.createBuffer(1,samples.length,24000);
+          buffer.copyToChannel(Float32Array.from(samples,x=>x/32768),0);
+          const node=context.createBufferSource(); node.buffer=buffer; node.connect(context.destination);
+          cursor=Math.max(context.currentTime,cursor); node.start(cursor); cursor+=buffer.duration;
+          playing.add(node); node.onended=()=>playing.delete(node);
+        }
+      };
+    } catch { finish("Voice could not start. Allow microphone access on an HTTPS page."); }
+  };
   function toggle(open) {
+    if (!open && stopVoice) stopVoice();
     $(".panel").hidden = !open;
     $(".launch").hidden = open;
     $(".launch").setAttribute("aria-expanded", String(open));

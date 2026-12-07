@@ -326,17 +326,18 @@
       <noscript>Enable JavaScript to manage assistants.</noscript>
       <div id="login" class="login">
         <div>
-          <h2>Operator access</h2>
-          <p class="hint">Use the admin token configured on your server.</p>
+          <h2>Workspace sign-in</h2>
+          <p class="hint">Sign in with email and password, or leave email blank to use an operator token.</p>
         </div>
-        <form id="sign-in">
+        <form id="sign-in"><label>Email (optional)<input id="email" type="email" autocomplete="username"></label>
           <label
-            >Operator token<input
+            >Password or operator token<input
               id="token"
               type="password"
               autocomplete="current-password"
               required /></label
           ><button class="primary">Sign in</button>
+          <button id="signup" type="submit">Create account</button>
         </form>
       </div>
       <p id="notice" role="status"></p>

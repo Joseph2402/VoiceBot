@@ -109,8 +109,27 @@
   }
   $("sign-in").onsubmit = async (ev) => {
     ev.preventDefault();
+    const signup = ev.submitter === $("signup");
+    if (signup && !$("email").value.trim()) {
+      notice("Enter your email and choose a password to create an account.");
+      $("email").focus();
+      return;
+    }
     token = $("token").value.trim();
     await busy(ev.submitter, async () => {
+      if ($("email").value.trim()) {
+        const response = await fetch(signup ? "/api/signup" : "/api/login", {method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({email:$("email").value.trim(),password:$("token").value})});
+        const data = await response.json();
+        if (!response.ok) throw Error(data.detail || "Sign-in failed.");
+        if (signup && !data.access_token) {
+          token = "";
+          $("token").value = "";
+          notice("Check your inbox for a confirmation link, then return here to sign in. If you already have an account, sign in with your password.");
+          return;
+        }
+        token = data.access_token;
+      }
       bots = await api();
       $("login").hidden = true;
       $("logout").hidden = false;

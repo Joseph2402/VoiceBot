@@ -4,6 +4,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gin;
 CREATE TYPE business_kind AS ENUM ('ecommerce','service','hybrid');
 CREATE TYPE chunk_kind AS ENUM ('product','service','policy','general');
 CREATE TABLE bots (
+ owner_id uuid,
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, website_url text NOT NULL,
  business_type business_kind NOT NULL, brand_color text NOT NULL, welcome_message text NOT NULL,
  system_prompt_overrides text NOT NULL DEFAULT '', allowed_domains text[] NOT NULL,

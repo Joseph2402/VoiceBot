@@ -7,7 +7,7 @@ from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))
-CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-2.5-flash")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-3.5-flash-lite")
 EMBED_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
 PUBLIC_FIELDS = "name, brand_color, welcome_message, business_type"
 ADMIN_FIELDS = (

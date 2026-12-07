@@ -18,6 +18,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from . import database
+from fastapi import WebSocket, WebSocketDisconnect
+from . import live
 from .agent import answer
 from .jobs import ingest_once, webhook_once, worker
 from .network import checked_url
@@ -60,14 +62,75 @@ widget.add_middleware(
 )
 
 
-def authorize(request: Request):
-    expected = "Bearer " + os.environ["ADMIN_TOKEN"]
-    if not hmac.compare_digest(
-        request.headers.get("authorization", "").encode(), expected.encode()
+def auth_config():
+    url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    if not url.startswith("https://") or not key:
+        raise HTTPException(503, "Email sign-in is not configured.")
+    return url + "/auth/v1", key
+
+
+class Login(BaseModel):
+    email: str = Field(max_length=254)
+    password: SecretStr
+
+
+@app.post("/api/signup")
+async def signup(body: Login):
+    base, key = auth_config()
+    result = await app.state.http.post(
+        base + "/signup", headers={"apikey": key},
+        json={"email": body.email, "password": body.password.get_secret_value()},
+    )
+    if result.status_code == 429:
+        raise HTTPException(429, "Too many attempts. Please try again later.")
+    if not result.is_success:
+        raise HTTPException(400, "Signup failed. Check the email and password, or sign in if you already have an account.")
+    return JSONResponse({"access_token": result.json().get("access_token")}, headers={"Cache-Control":"no-store"})
+
+
+@app.post("/api/login")
+async def login(body: Login):
+    base, key = auth_config()
+    result = await app.state.http.post(
+        base + "/token?grant_type=password",
+        headers={"apikey": key},
+        json={"email": body.email, "password": body.password.get_secret_value()},
+    )
+    if not result.is_success:
+        raise HTTPException(401, "Sign-in failed. Check your email and password.")
+    return JSONResponse(
+        {"access_token": result.json()["access_token"]},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def authorize(request: Request):
+    header = request.headers.get("authorization", "")
+    request.state.owner = None
+    if hmac.compare_digest(
+        header.encode(), ("Bearer " + os.environ["ADMIN_TOKEN"]).encode()
     ):
-        raise HTTPException(
-            401, "Enter a valid operator token.", headers={"WWW-Authenticate": "Bearer"}
-        )
+        return
+    if not header.startswith("Bearer ") or not os.getenv("SUPABASE_PUBLISHABLE_KEY"):
+        raise HTTPException(401, "Sign in to access this workspace.")
+    base, key = auth_config()
+    result = await app.state.http.get(
+        base + "/user", headers={"apikey": key, "Authorization": header}
+    )
+    if not result.is_success:
+        raise HTTPException(401, "Session expired. Sign in again.")
+    owner = UUID(result.json()["id"])
+    request.state.owner = owner
+    if "bot_id" in request.path_params:
+        try:
+            bot_id = UUID(request.path_params["bot_id"])
+        except ValueError:
+            raise HTTPException(404, "Bot not found.")
+        if not await app.state.pool.fetchval(
+            "SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2", bot_id, owner
+        ):
+            raise HTTPException(404, "Bot not found.")
 
 
 admin = APIRouter(prefix="/api/bots", dependencies=[Depends(authorize)])
@@ -128,16 +191,20 @@ async def validation_error(request, exc):
 
 
 @admin.get("")
-async def list_bots():
+async def list_bots(request: Request):
     rows = await app.state.pool.fetch(
-        "SELECT " + database.ADMIN_FIELDS + " FROM bots ORDER BY created_at DESC"
+        "SELECT "
+        + database.ADMIN_FIELDS
+        + " FROM bots WHERE $1::uuid IS NULL OR owner_id=$1 ORDER BY created_at DESC",
+        request.state.owner,
     )
     return list(map(dict, rows))
 
 
 @admin.post("", status_code=201)
-async def create(settings: Settings):
+async def create(settings: Settings, request: Request):
     values = settings.columns()
+    values["owner_id"] = request.state.owner
     cols = ", ".join(values)
     binds = ", ".join(f"${i}" for i in range(1, len(values) + 1))
     return dict(
@@ -243,6 +310,29 @@ async def widget_bot(request, bot_id):
     return bot
 
 
+@widget.websocket("/voice/{bot_id}")
+async def voice(socket: WebSocket, bot_id: UUID):
+    try:
+        bot = await widget_bot(socket, bot_id)
+    except HTTPException:
+        await socket.close(code=1008)
+        return
+    if live.slots.locked():
+        await socket.close(code=1013)
+        return
+    await socket.accept()
+    try:
+        async with live.slots, asyncio.timeout(300):
+            await live.conversation(socket, app.state.pool, bot)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        log.warning("Live voice ended for %s (%s)", bot_id, type(exc).__name__)
+        await socket.close(code=1011)
+        return
+    await socket.close()
+
+
 @widget.get("/config/{bot_id}")
 async def config(request: Request, bot_id: UUID):
     bot = await widget_bot(request, bot_id)
@@ -285,6 +375,15 @@ async def chat(request: Request, body: Chat):
                 async for token in answer(app.state.pool, app.state.http, bot, body):
                     yield "data: " + json.dumps({"text": token}) + "\n\n"
             yield 'data: {"done":true}\n\n'
+        except httpx.HTTPStatusError as exc:
+            operation = exc.request.url.path.rsplit(":", 1)[-1]
+            log.warning(
+                "Gemini %s failed for bot %s (HTTP %s)",
+                operation,
+                body.bot_id,
+                exc.response.status_code,
+            )
+            yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'
         except Exception as exc:  # noqa: BLE001 - isolate each job or stream failure
             log.warning("Chat failed for %s (%s)", body.bot_id, type(exc).__name__)
             yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'
