@@ -267,15 +267,29 @@ async def remove(bot_id: UUID):
     return Response(status_code=204)
 
 
+class CrawlPermission(BaseModel):
+    authorized: Literal[True]
+    website_url: str = Field(min_length=1, max_length=2000)
+
+
 @admin.post("/{bot_id}/ingest", status_code=202)
-async def ingest(bot_id: UUID):
+async def ingest(bot_id: UUID, permission: CrawlPermission):
     async with app.state.pool.acquire() as conn, conn.transaction():
-        if not await conn.fetchval("SELECT id FROM bots WHERE id=$1", bot_id):
+        website = await conn.fetchval(
+            "SELECT website_url FROM bots WHERE id=$1", bot_id
+        )
+        if website is None:
             raise HTTPException(404, "Bot not found.")
+        if website != permission.website_url:
+            raise HTTPException(
+                409,
+                "The website changed. Reload its settings and confirm permission again.",
+            )
         inserted = await conn.fetchval(
-            """INSERT INTO ingest_jobs(bot_id) VALUES($1)
+            """INSERT INTO ingest_jobs(bot_id, authorized_url) VALUES($1,$2)
                                       ON CONFLICT DO NOTHING RETURNING bot_id""",
             bot_id,
+            website,
         )
         if inserted:
             await conn.execute(
@@ -485,3 +499,18 @@ async def health():
 
 app.include_router(admin)
 app.mount("/api/widget", widget)
+
+
+@app.get("/privacy")
+async def privacy():
+    return FileResponse(STATIC / "privacy.html")
+
+
+@app.get("/terms")
+async def terms():
+    return FileResponse(STATIC / "terms.html")
+
+
+@app.get("/console.css")
+async def console_style():
+    return FileResponse(STATIC / "console.css", media_type="text/css")

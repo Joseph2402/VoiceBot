@@ -12,11 +12,20 @@ log = logging.getLogger(__name__)
 
 async def ingest_once(pool, http):
     async with pool.acquire() as conn, conn.transaction():
-        bot_id = await conn.fetchval("""SELECT bot_id FROM ingest_jobs ORDER BY created_at
+        job = await conn.fetchrow("""SELECT bot_id, authorized_url FROM ingest_jobs ORDER BY created_at
                                       LIMIT 1 FOR UPDATE SKIP LOCKED""")
-        if bot_id is None:
+        if job is None:
             return False
+        bot_id = job["bot_id"]
         bot = await conn.fetchrow("SELECT * FROM bots WHERE id=$1", bot_id)
+        if bot["website_url"] != job["authorized_url"]:
+            await conn.execute(
+                "UPDATE bots SET ingest_state='failed', ingest_detail=$2 WHERE id=$1",
+                bot_id,
+                "Confirm permission and queue a new crawl.",
+            )
+            await conn.execute("DELETE FROM ingest_jobs WHERE bot_id=$1", bot_id)
+            return True
         try:
             async with conn.transaction():
                 await rebuild(conn, http, bot)

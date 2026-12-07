@@ -66,7 +66,8 @@
     $("url").textContent = selected.website_url;
     $("crawl-state").textContent =
       selected.ingest_detail || "This website has not been indexed yet.";
-    $("crawl").disabled = selected.ingest_state === "pending";
+    $("crawl").disabled =
+      selected.ingest_state === "pending" || !$("crawl-authorized").checked;
     $("snippet").hidden = $("copy").hidden = !selected.embed_enabled;
     $("embed-status").textContent = selected.embed_enabled
       ? "Website installation enabled."
@@ -118,6 +119,7 @@
     preview = null;
   }
   async function select(bot) {
+    $("crawl-authorized").checked = false;
     closePreview();
     selected = bot;
     draw();
@@ -230,11 +232,22 @@
       $("save").disabled = false;
     }
   };
+  $("crawl-authorized").onchange = () => {
+    $("crawl").disabled =
+      !selected ||
+      selected.ingest_state === "pending" ||
+      !$("crawl-authorized").checked;
+  };
   $("crawl").onclick = async () => {
+    if (!selected || !$("crawl-authorized").checked) return;
     const id = selected.id;
     $("crawl").disabled = true;
     try {
-      await api("/" + id + "/ingest", "POST");
+      await api("/" + id + "/ingest", "POST", {
+        authorized: true,
+        website_url: selected.website_url,
+      });
+      if (selected?.id === id) $("crawl-authorized").checked = false;
       const current = await api("/" + id);
       if (selected?.id === id) {
         Object.assign(selected, current);

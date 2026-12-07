@@ -33,6 +33,7 @@ CREATE TABLE webhook_jobs (
  attempts int NOT NULL DEFAULT 0, due_at timestamptz NOT NULL DEFAULT now(), delivered_at timestamptz
 );
 CREATE TABLE ingest_jobs (
+ authorized_url text,
  bot_id uuid PRIMARY KEY REFERENCES bots ON DELETE CASCADE, created_at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE ALL ON bots,knowledge_chunks,bookings,webhook_jobs,ingest_jobs FROM PUBLIC;

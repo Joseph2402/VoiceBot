@@ -100,3 +100,9 @@ The widget's Voice button requests microphone access on HTTPS. Allow the Relay W
 Apply backend/migrations/003_widget_features.sql to an existing database before deploying. The migration preserves installation access for existing bots. New bots start with installation locked. Customers can use Test chatbot in Relay Console before paying. After confirming payment outside Relay, sign in with the operator token and select Unlock after payment on the paid bot. The server enforces the lock for storefront chat and voice. Console previews use a bot-specific pass that expires after 30 minutes.
 
 Upload a PNG, JPEG, WebP or GIF logo up to 250 KB in Edit settings. Re-crawl existing product catalogs to collect image URLs. Product cards appear for indexed products referenced in the assistant's reply. Spoken conversations display the transcript inside the widget.
+
+## Crawl permission and policies
+
+Apply backend/migrations/004_crawl_permission.sql to an existing database before deploying. The console requires users to confirm permission for the displayed URL each time they queue a crawl. API clients must send JSON with authorized set to true and website_url set to the bot's current URL. Pending jobs created before the migration need to be queued again.
+
+Privacy and terms pages are available at /privacy and /terms. Review them against your actual operating practices and add your business identity, privacy contact and retention details before publishing them to customers.

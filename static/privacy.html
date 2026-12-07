@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Privacy notice | Relay</title>
+    <link rel="stylesheet" href="/console.css" />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <a class="brand" href="/">Relay</a><a href="/">Back to console</a>
+      </div>
+    </header>
+    <main>
+      <article class="policy">
+        <h1>Privacy notice</h1>
+        <p>
+          How Relay handles information when you manage an assistant, authorize
+          a website crawl, or use a chat widget.
+        </p>
+        <h2>Account and workspace data</h2>
+        <p>
+          Supabase Auth handles account registration and sign-in. Relay stores
+          assistant settings, authorized domains, optional logos, knowledge
+          records, and booking requests in the workspace database. Relay
+          encrypts Gemini API keys saved in assistant settings.
+        </p>
+        <h2>Website content</h2>
+        <p>
+          When an authorized workspace user requests a crawl, Relay fetches
+          public pages and supported product feeds. It stores text, source URLs,
+          available product details, and generated embeddings to answer
+          questions about the website. Website content may include personal
+          information already published on the site.
+        </p>
+        <h2>Chat, voice, and bookings</h2>
+        <p>
+          Relay sends messages, relevant website excerpts, and microphone audio
+          during voice sessions to Google Gemini to generate responses. Recent
+          text chat history and the session identifier are stored in the current
+          browser. Voice transcripts are shown during the session. If a visitor
+          submits a booking request, Relay stores the supplied contact and
+          request details and can send them to a destination configured by the
+          website operator.
+        </p>
+        <h2>Service providers and retention</h2>
+        <p>
+          The Relay operator uses hosting, database, authentication, and AI
+          providers to deliver the service. Their processing and retention
+          depend on the accounts and settings in use. Workspace records are kept
+          while needed to provide the service and may also be retained in
+          backups. Clearing the browser’s site data removes local chat history.
+          The workspace operator can remove an assistant and its associated
+          records.
+        </p>
+        <h2>Privacy requests</h2>
+        <p>
+          For questions about a conversation or booking on an embedded widget,
+          contact the operator of the website where you used it. For questions
+          about your Relay account, workspace data, or a crawl, contact the
+          Relay operator through the support channel that provided your access.
+          You can use that channel to request access, correction, deletion, or
+          removal of indexed content.
+        </p>
+      </article>
+    </main>
+    <footer class="site-footer">
+      <a href="/privacy">Privacy</a><a href="/terms">Terms and conditions</a>
+    </footer>
+  </body>
+</html>
