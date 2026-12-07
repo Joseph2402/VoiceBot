@@ -32,9 +32,13 @@
         )
         .slice(-16)
     : [];
+  let lastReply = Number(state.lastReply) || 0;
   const persist = () => {
     try {
-      localStorage.setItem(key, JSON.stringify({ session, history }));
+      localStorage.setItem(
+        key,
+        JSON.stringify({ session, history, lastReply }),
+      );
     } catch {}
   };
   persist();
@@ -76,6 +80,7 @@
   .products{margin:0 0 12px}.product{display:block;border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink);text-decoration:none;padding:10px;background:var(--paper)}
   .product img{display:block;width:100%;height:130px;object-fit:contain;margin-bottom:8px}
   .product-nav{display:flex;align-items:center;justify-content:space-between;margin-top:6px}.product-nav button,.voice{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:8px;padding:6px 9px}
+  .handoff{align-self:flex-start;margin:4px 16px 8px;background:none;border:0;text-decoration:underline;color:var(--ink);padding:4px 0}
   .launch,.send{background:var(--brand);color:var(--onbrand);border:0;border-radius:30px;padding:12px 20px;font-weight:650}
   .launch{float:right;box-shadow:0 4px 18px #142c2329}.panel{width:min(375px,calc(100vw - 36px));height:min(540px,calc(100dvh - 42px));display:flex;flex-direction:column;border:1px solid var(--line);border-radius:18px;background:var(--paper);box-shadow:0 12px 40px #142c232a;overflow:hidden}
   header{display:flex;align-items:center;justify-content:space-between;padding:15px 17px;background:var(--brand);color:var(--onbrand)}header strong{overflow-wrap:anywhere}
@@ -83,7 +88,7 @@
   .msg{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 20px 12px 0;padding:10px 13px;border-radius:12px;background:var(--soft)}.user{margin:0 0 12px 20px;background:var(--brand);color:var(--onbrand)}
   .msg ul{padding-left:20px;margin:4px 0}.msg a{color:inherit;text-decoration:underline}.status{font-size:14px;color:var(--muted);padding:0 16px}
   form{border-top:1px solid var(--line);padding:12px;display:flex;gap:8px}input{min-width:0;flex:1;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:8px 12px}.send{padding:8px 14px}button:disabled{opacity:.55;cursor:wait}
-  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button type="button" class="voice">Voice</button><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
+  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><button type="button" class="handoff">Ask a person</button><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button type="button" class="voice">Voice</button><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
   const $ = (s) => root.querySelector(s);
   if (/^#[\da-f]{6}$/i.test(cfg.brand_color)) {
     host.style.setProperty("--brand", cfg.brand_color);
@@ -321,6 +326,69 @@
       );
     }
   };
+
+  let replyPoll,
+    checkingReplies = false;
+  async function checkReplies() {
+    if (checkingReplies) return;
+    checkingReplies = true;
+    try {
+      const params = new URLSearchParams({
+        session_id: session,
+        after: lastReply,
+      });
+      if (access) params.set("preview", access);
+      const response = await fetch(
+        `${api}/api/widget/replies/${encodeURIComponent(bot)}?${params}`,
+        { signal: lifetime.signal, credentials: "omit" },
+      );
+      if (!response.ok || $(".panel").hidden || lifetime.signal.aborted) return;
+      for (const reply of await response.json()) {
+        lastReply = reply.id;
+        const content = "Team: " + reply.content;
+        message("assistant", content);
+        history.push({ role: "assistant", content });
+      }
+      history = history.slice(-16);
+      persist();
+    } catch {
+    } finally {
+      checkingReplies = false;
+    }
+  }
+  $(".handoff").onclick = async () => {
+    const input = $("input");
+    const text =
+      input.value.trim() ||
+      history.findLast((turn) => turn.role === "user")?.content;
+    if (!text) {
+      $(".status").textContent =
+        "Type a message for the team, then choose Ask a person.";
+      input.focus();
+      return;
+    }
+    $(".handoff").disabled = true;
+    try {
+      const response = await fetch(
+        `${api}/api/widget/handoff/${encodeURIComponent(bot)}${query}`,
+        {
+          method: "POST",
+          credentials: "omit",
+          signal: lifetime.signal,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: session, message: text }),
+        },
+      );
+      if (!response.ok) throw Error();
+      if (input.value.trim() === text) input.value = "";
+      $(".status").textContent =
+        "Message sent to the team. Replies will appear here.";
+    } catch {
+      $(".status").textContent = "Could not reach the team. Try again.";
+    } finally {
+      $(".handoff").disabled = false;
+    }
+  };
   function toggle(open) {
     if (!open && preview) {
       script.dispatchEvent(new Event("relay:dismiss"));
@@ -331,13 +399,19 @@
     $(".launch").hidden = open;
     $(".launch").setAttribute("aria-expanded", String(open));
     (open ? $("input") : $(".launch")).focus();
-    if (open) $(".log").scrollTop = $(".log").scrollHeight;
+    clearInterval(replyPoll);
+    if (open) {
+      $(".log").scrollTop = $(".log").scrollHeight;
+      checkReplies();
+      replyPoll = setInterval(checkReplies, 10000);
+    }
   }
   if (preview) {
     lifetime.signal.addEventListener(
       "abort",
       () => {
         stopVoice?.();
+        clearInterval(replyPoll);
         host.remove();
       },
       { once: true },

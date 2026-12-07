@@ -1,26 +1,41 @@
 import asyncio
-import time
 import hmac
 import json
 import logging
 import os
 import re
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+)
 
-from . import database
-from fastapi import WebSocket, WebSocketDisconnect
-from . import live
+from . import database, live
 from .agent import answer
 from .jobs import ingest_once, webhook_once, worker
 from .network import checked_url
@@ -31,8 +46,6 @@ log = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app):
-    if len(os.environ.get("ADMIN_TOKEN", "")) < 32:
-        raise RuntimeError("Set ADMIN_TOKEN to at least 32 random characters.")
     database.cipher()
     async with (
         await database.pool() as pool,
@@ -97,6 +110,13 @@ async def signup(body: Login):
     )
 
 
+def is_operator(user_id):
+    return (
+        bool(user_id)
+        and str(user_id) == os.getenv("RELAY_OPERATOR_USER_ID", "").strip()
+    )
+
+
 @app.post("/api/login")
 async def login(body: Login):
     base, key = auth_config()
@@ -107,8 +127,12 @@ async def login(body: Login):
     )
     if not result.is_success:
         raise HTTPException(401, "Sign-in failed. Check your email and password.")
+    session = result.json()
     return JSONResponse(
-        {"access_token": result.json()["access_token"]},
+        {
+            "access_token": session["access_token"],
+            "operator": is_operator(session["user"]["id"]),
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -116,10 +140,6 @@ async def login(body: Login):
 async def authorize(request: Request):
     header = request.headers.get("authorization", "")
     request.state.owner = None
-    if hmac.compare_digest(
-        header.encode(), ("Bearer " + os.environ["ADMIN_TOKEN"]).encode()
-    ):
-        return
     if not header.startswith("Bearer ") or not os.getenv("SUPABASE_PUBLISHABLE_KEY"):
         raise HTTPException(401, "Sign in to access this workspace.")
     base, key = auth_config()
@@ -129,6 +149,8 @@ async def authorize(request: Request):
     if not result.is_success:
         raise HTTPException(401, "Session expired. Sign in again.")
     owner = UUID(result.json()["id"])
+    if is_operator(owner):
+        return
     request.state.owner = owner
     if "bot_id" in request.path_params:
         try:
@@ -299,6 +321,126 @@ async def ingest(bot_id: UUID, permission: CrawlPermission):
     return {"status": "pending"}
 
 
+@admin.get("/{bot_id}/activity")
+async def activity(bot_id: UUID):
+    bot = await require_bot(bot_id, "indexed_at, refresh_due, refresh_url, website_url")
+    pool = app.state.pool
+    stats = await pool.fetchrow(
+        """SELECT count(DISTINCT session_id) FILTER (WHERE role='user') AS conversations,
+        count(*) FILTER (WHERE role='unanswered') AS unanswered,
+        count(*) FILTER (WHERE role='handoff') AS handoffs,
+        (SELECT count(*) FROM bookings WHERE bot_id=$1) AS bookings
+        FROM conversation_messages WHERE bot_id=$1""",
+        bot_id,
+    )
+    sources = await pool.fetch(
+        """SELECT source_url, count(*) AS chunks,
+        count(*) FILTER (WHERE chunk_type='product' AND coalesce(metadata->>'image_url','')='') AS missing_images
+        FROM knowledge_chunks WHERE bot_id=$1 GROUP BY source_url ORDER BY source_url LIMIT 100""",
+        bot_id,
+    )
+    inbox = await pool.fetch(
+        """SELECT session_id, max(created_at) AS updated_at,
+        max(id) FILTER (WHERE role='handoff') > coalesce(max(id) FILTER (WHERE role='human'),0) AS needs_reply
+        FROM conversation_messages WHERE bot_id=$1 GROUP BY session_id ORDER BY max(id) DESC LIMIT 25""",
+        bot_id,
+    )
+    slots = await pool.fetch(
+        """SELECT id,service,starts_at,booking_id FROM appointment_slots
+        WHERE bot_id=$1 AND starts_at>now() ORDER BY starts_at LIMIT 100""",
+        bot_id,
+    )
+    return {
+        "stats": dict(stats),
+        "sources": [dict(r) for r in sources],
+        "inbox": [dict(r) for r in inbox],
+        "slots": [dict(r) for r in slots],
+        "indexed_at": bot["indexed_at"],
+        "scheduled": bot["refresh_url"] == bot["website_url"],
+    }
+
+
+@admin.put("/{bot_id}/refresh")
+async def refresh_schedule(bot_id: UUID, permission: CrawlPermission | None = None):
+    pool = app.state.pool
+    if permission is None:
+        await pool.execute(
+            "UPDATE bots SET refresh_url=NULL, refresh_due=NULL WHERE id=$1", bot_id
+        )
+    elif not await pool.fetchval(
+        """UPDATE bots SET refresh_url=website_url,refresh_due=now()+interval '1 day'
+        WHERE id=$1 AND website_url=$2 RETURNING id""",
+        bot_id,
+        permission.website_url,
+    ):
+        raise HTTPException(409, "The website changed. Confirm permission again.")
+    return {"scheduled": permission is not None}
+
+
+class AppointmentSlot(BaseModel):
+    service: str = Field(min_length=1, max_length=120)
+    starts_at: AwareDatetime
+
+
+@admin.post("/{bot_id}/slots", status_code=201)
+async def add_slot(bot_id: UUID, slot: AppointmentSlot):
+    await require_bot(bot_id, "id")
+    if slot.starts_at <= datetime.now(timezone.utc):
+        raise HTTPException(422, "Choose a time in the future.")
+    if not await app.state.pool.fetchval(
+        """INSERT INTO appointment_slots(bot_id,service,starts_at)
+        VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id""",
+        bot_id,
+        slot.service,
+        slot.starts_at,
+    ):
+        raise HTTPException(409, "That time already exists.")
+    return {"saved": True}
+
+
+@admin.delete("/{bot_id}/slots/{slot_id}", status_code=204)
+async def remove_slot(bot_id: UUID, slot_id: UUID):
+    if not await app.state.pool.fetchval(
+        """DELETE FROM appointment_slots WHERE bot_id=$1 AND id=$2
+        AND booking_id IS NULL RETURNING id""",
+        bot_id,
+        slot_id,
+    ):
+        raise HTTPException(409, "Only an available slot can be removed.")
+    return Response(status_code=204)
+
+
+class InboxMessage(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    session_id: str = Field(min_length=1, max_length=128)
+    message: str = Field(min_length=1, max_length=4000)
+
+
+@admin.get("/{bot_id}/inbox")
+async def inbox(bot_id: UUID, session_id: str):
+    rows = await app.state.pool.fetch(
+        """SELECT role,content,created_at FROM conversation_messages
+        WHERE bot_id=$1 AND session_id=$2 ORDER BY id DESC LIMIT 100""",
+        bot_id,
+        session_id,
+    )
+    return [dict(r) for r in reversed(rows)]
+
+
+@admin.post("/{bot_id}/reply")
+async def reply_to_visitor(bot_id: UUID, body: InboxMessage):
+    if not await app.state.pool.fetchval(
+        """INSERT INTO conversation_messages(bot_id,session_id,role,content)
+        SELECT $1,$2,'human',$3 WHERE EXISTS(SELECT 1 FROM conversation_messages WHERE bot_id=$1 AND session_id=$2)
+        RETURNING id""",
+        bot_id,
+        body.session_id,
+        body.message,
+    ):
+        raise HTTPException(404, "Conversation not found.")
+    return {"saved": True}
+
+
 @admin.get("/{bot_id}/bookings")
 async def bookings(bot_id: UUID, offset: int = 0):
     await require_bot(bot_id, "id")
@@ -317,7 +459,9 @@ async def bookings(bot_id: UUID, offset: int = 0):
 
 def preview_signature(bot_id, expires):
     return hmac.digest(
-        os.environ["ADMIN_TOKEN"].encode(), f"{bot_id}:{expires}".encode(), "sha256"
+        os.environ["ENCRYPTION_KEY"].encode(),
+        f"relay-preview:{bot_id}:{expires}".encode(),
+        "sha256",
     ).hex()
 
 
@@ -405,6 +549,36 @@ async def config(request: Request, bot_id: UUID):
     return {k: bot[k] for k in database.PUBLIC_FIELDS.split(", ")}
 
 
+@widget.post("/handoff/{bot_id}")
+async def request_handoff(request: Request, bot_id: UUID, body: InboxMessage):
+    await widget_bot(request, bot_id)
+    await app.state.pool.execute(
+        """INSERT INTO conversation_messages(bot_id,session_id,role,content)
+        SELECT $1,$2,'handoff',$3 WHERE NOT EXISTS(
+          SELECT 1 FROM conversation_messages WHERE bot_id=$1 AND session_id=$2 AND role='handoff'
+            AND created_at>now()-interval '1 minute')""",
+        bot_id,
+        body.session_id,
+        body.message,
+    )
+    return {"requested": True}
+
+
+@widget.get("/replies/{bot_id}")
+async def visitor_replies(
+    request: Request, bot_id: UUID, session_id: str, after: int = 0
+):
+    await widget_bot(request, bot_id)
+    rows = await app.state.pool.fetch(
+        """SELECT id,content FROM conversation_messages
+        WHERE bot_id=$1 AND session_id=$2 AND role='human' AND id>$3 ORDER BY id LIMIT 50""",
+        bot_id,
+        session_id,
+        after,
+    )
+    return [dict(r) for r in rows]
+
+
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(min_length=1, max_length=12000)
@@ -437,8 +611,25 @@ async def chat(request: Request, body: Chat):
 
     async def stream():
         try:
+            await app.state.pool.execute(
+                "INSERT INTO conversation_messages(bot_id,session_id,role,content) VALUES($1,$2,'user',$3)",
+                body.bot_id,
+                body.session_id,
+                body.message,
+            )
+            reply = []
             async with asyncio.timeout(120):
                 async for token in answer(app.state.pool, app.state.http, bot, body):
+                    if isinstance(token, str):
+                        reply.append(token)
+                    elif token.get("unanswered"):
+                        await app.state.pool.execute(
+                            "INSERT INTO conversation_messages(bot_id,session_id,role,content) VALUES($1,$2,'unanswered',$3)",
+                            body.bot_id,
+                            body.session_id,
+                            body.message,
+                        )
+                        continue
                     yield (
                         "data: "
                         + json.dumps(
@@ -446,6 +637,13 @@ async def chat(request: Request, body: Chat):
                         )
                         + "\n\n"
                     )
+            if reply:
+                await app.state.pool.execute(
+                    "INSERT INTO conversation_messages(bot_id,session_id,role,content) VALUES($1,$2,'assistant',$3)",
+                    body.bot_id,
+                    body.session_id,
+                    "".join(reply)[:12000],
+                )
             yield 'data: {"done":true}\n\n'
         except httpx.HTTPStatusError as exc:
             operation = exc.request.url.path.rsplit(":", 1)[-1]

@@ -66,8 +66,7 @@
     $("url").textContent = selected.website_url;
     $("crawl-state").textContent =
       selected.ingest_detail || "This website has not been indexed yet.";
-    $("crawl").disabled =
-      selected.ingest_state === "pending" || !$("crawl-authorized").checked;
+    crawlActions();
     $("snippet").hidden = $("copy").hidden = !selected.embed_enabled;
     $("embed-status").textContent = selected.embed_enabled
       ? "Website installation enabled."
@@ -118,53 +117,150 @@
     preview.remove();
     preview = null;
   }
+  let activity, thread;
+  function crawlActions() {
+    const pending = !selected || selected.ingest_state === "pending";
+    $("crawl").disabled = pending || !$("crawl-authorized").checked;
+    $("schedule-refresh").disabled =
+      !activity?.scheduled && (pending || !$("crawl-authorized").checked);
+  }
+  function entry(parent, tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+  async function openThread(session) {
+    const bot = selected;
+    thread = session;
+    const messages = await api(
+      `/${bot.id}/inbox?session_id=${encodeURIComponent(session)}`,
+    );
+    if (bot !== selected || thread !== session) return;
+    const conversation = $("conversation");
+    conversation.replaceChildren();
+    for (const item of messages) {
+      entry(
+        conversation,
+        "p",
+        `${item.role === "human" ? "Team" : item.role}: ${item.content}`,
+      );
+    }
+    conversation.hidden = $("reply-form").hidden = false;
+  }
+  async function loadActivity() {
+    const bot = selected;
+    if (!bot) return;
+    const data = await api(`/${bot.id}/activity`);
+    if (selected !== bot) return;
+    activity = data;
+    $("schedule-refresh").textContent = data.scheduled
+      ? "Turn off daily refresh"
+      : "Refresh daily";
+    crawlActions();
+    const results = $("results");
+    results.replaceChildren();
+    for (const [label, key] of [
+      ["Conversations", "conversations"],
+      ["Unanswered", "unanswered"],
+      ["Handoff requests", "handoffs"],
+      ["Bookings", "bookings"],
+    ]) {
+      const metric = document.createElement("div");
+      entry(metric, "dt", label);
+      entry(metric, "dd", data.stats[key]);
+      results.append(metric);
+    }
+    const sources = $("sources");
+    sources.replaceChildren();
+    entry(
+      sources,
+      "p",
+      data.indexed_at
+        ? "Last indexed " + new Date(data.indexed_at).toLocaleString()
+        : "No crawl completed yet.",
+    );
+    for (const source of data.sources) {
+      entry(
+        sources,
+        "p",
+        `${source.source_url} · ${source.chunks} chunks${source.missing_images ? ` · ${source.missing_images} products without images` : ""}`,
+      );
+    }
+    const inbox = $("inbox-list");
+    inbox.replaceChildren();
+    if (!data.inbox.length) entry(inbox, "p", "No conversations yet.");
+    for (const item of data.inbox) {
+      const button = entry(
+        inbox,
+        "button",
+        `${item.needs_reply ? "Needs reply" : "Conversation"} · ${new Date(item.updated_at).toLocaleString()}`,
+      );
+      button.onclick = busy(button, () => openThread(item.session_id));
+    }
+    const slots = $("slot-list");
+    slots.replaceChildren();
+    if (!data.slots.length) entry(slots, "p", "No upcoming openings.");
+    for (const slot of data.slots) {
+      const row = entry(
+        slots,
+        "p",
+        `${slot.service} · ${new Date(slot.starts_at).toLocaleString()} · ${slot.booking_id ? "Booked" : "Available"} `,
+      );
+      if (!slot.booking_id) {
+        const remove = entry(row, "button", "Remove opening");
+        remove.onclick = busy(remove, async () => {
+          await api(`/${bot.id}/slots/${slot.id}`, "DELETE");
+          await loadActivity();
+        });
+      }
+    }
+  }
   async function select(bot) {
     $("crawl-authorized").checked = false;
     closePreview();
+    activity = thread = null;
+    $("conversation").hidden = $("reply-form").hidden = true;
+    $("conversation").replaceChildren();
+    $("visitor-reply").value = "";
+    for (const id of ["results", "sources", "inbox-list", "slot-list"])
+      $(id).replaceChildren();
     selected = bot;
     draw();
     $("bookings").replaceChildren();
     $("more").hidden = true;
-    if (bot) await loadBookings();
+    if (bot) await Promise.all([loadBookings(), loadActivity()]);
   }
   $("sign-in").onsubmit = async (ev) => {
     ev.preventDefault();
     const signup = ev.submitter === $("signup");
-    if (signup && !$("email").value.trim()) {
-      notice("Enter your email and choose a password to create an account.");
-      $("email").focus();
-      return;
-    }
-    token = $("token").value.trim();
     await busy(ev.submitter, async () => {
-      if ($("email").value.trim()) {
-        const response = await fetch(signup ? "/api/signup" : "/api/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: $("email").value.trim(),
-            password: $("token").value,
-          }),
-        });
-        const data = await response.json();
-        if (!response.ok) throw Error(data.detail || "Sign-in failed.");
-        if (signup && !data.access_token) {
-          token = "";
-          $("token").value = "";
-          notice(
-            "Check your inbox for a confirmation link, then return here to sign in. If you already have an account, sign in with your password.",
-          );
-          return;
-        }
-        token = data.access_token;
+      const response = await fetch(signup ? "/api/signup" : "/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: $("email").value.trim(),
+          password: $("password").value,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw Error(data.detail || "Sign-in failed.");
+      if (signup && !data.access_token) {
+        token = "";
+        $("password").value = "";
+        notice(
+          "Check your inbox for a confirmation link, then return here to sign in. If you already have an account, sign in with your password.",
+        );
+        return;
       }
+      token = data.access_token;
+      operator = data.operator === true;
       bots = await api();
-      operator = !$("email").value.trim();
       $("login").hidden = true;
       $("logout").hidden = false;
       $("new").hidden = false;
       $("workspace").hidden = false;
-      $("token").value = "";
+      $("password").value = "";
       await select(bots[0] || null);
     })();
   };
@@ -232,11 +328,46 @@
       $("save").disabled = false;
     }
   };
-  $("crawl-authorized").onchange = () => {
-    $("crawl").disabled =
-      !selected ||
-      selected.ingest_state === "pending" ||
-      !$("crawl-authorized").checked;
+  $("crawl-authorized").onchange = crawlActions;
+  $("refresh-activity").onclick = busy($("refresh-activity"), loadActivity);
+  $("schedule-refresh").onclick = busy($("schedule-refresh"), async () => {
+    if (!selected || (!activity?.scheduled && !$("crawl-authorized").checked))
+      return;
+    await api(
+      `/${selected.id}/refresh`,
+      "PUT",
+      activity?.scheduled
+        ? null
+        : { authorized: true, website_url: selected.website_url },
+    );
+    $("crawl-authorized").checked = false;
+    await loadActivity();
+  });
+  $("slot-form").onsubmit = async (event) => {
+    event.preventDefault();
+    await busy(event.submitter, async () => {
+      await api(`/${selected.id}/slots`, "POST", {
+        service: $("slot-service").value.trim(),
+        starts_at: new Date($("slot-time").value).toISOString(),
+      });
+      event.target.reset();
+      await loadActivity();
+    })();
+  };
+  $("reply-form").onsubmit = async (event) => {
+    event.preventDefault();
+    await busy(event.submitter, async () => {
+      const session = thread;
+      await api(`/${selected.id}/reply`, "POST", {
+        session_id: session,
+        message: $("visitor-reply").value.trim(),
+      });
+      if (thread === session) {
+        event.target.reset();
+        await openThread(session);
+      }
+      await loadActivity();
+    })();
   };
   $("crawl").onclick = async () => {
     if (!selected || !$("crawl-authorized").checked) return;
@@ -268,6 +399,7 @@
       if (selected?.id === id) {
         Object.assign(selected, current);
         draw();
+        if (current.ingest_state !== "pending") await loadActivity();
       }
     } catch (err) {
       notice(err.message);

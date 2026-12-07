@@ -12,6 +12,16 @@ log = logging.getLogger(__name__)
 
 async def ingest_once(pool, http):
     async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("""WITH due AS (
+          SELECT id FROM bots WHERE refresh_due<=now() AND refresh_url=website_url
+          ORDER BY refresh_due LIMIT 1 FOR UPDATE SKIP LOCKED
+        ), scheduled AS (
+          UPDATE bots b SET refresh_due=now()+interval '1 day'
+          FROM due WHERE b.id=due.id RETURNING b.id,b.refresh_url
+        )
+        INSERT INTO ingest_jobs(bot_id,authorized_url) SELECT id,refresh_url FROM scheduled
+        ON CONFLICT DO NOTHING""")
+    async with pool.acquire() as conn, conn.transaction():
         job = await conn.fetchrow("""SELECT bot_id, authorized_url FROM ingest_jobs ORDER BY created_at
                                       LIMIT 1 FOR UPDATE SKIP LOCKED""")
         if job is None:

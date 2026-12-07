@@ -30,14 +30,13 @@ Relay lets an operator connect a business website, index its content, and embed 
 
    On macOS or Linux, use `source .venv/bin/activate` and `cp backend/.env.example backend/.env`.
 
-4. Generate independent secrets for `ADMIN_TOKEN` and `ENCRYPTION_KEY` and place them in `backend/.env`. The following commands print each value in that order. Keep the encryption key stable and back it up so saved tenant keys remain readable.
+4. Generate `ENCRYPTION_KEY` and place it in `backend/.env`. Keep the encryption key stable and back it up so saved tenant keys remain readable.
 
    ```sh
-   python -c "import secrets; print(secrets.token_urlsafe(48))"
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
 
-   Set `DATABASE_URL` to the PostgreSQL connection string. Set `GEMINI_API_KEY` to a Gemini Developer API key, or supply a key in each assistant's settings. Set `DEV_MODE=true` for pages served on localhost. The operator token authorizes access to **all** assistants and bookings. Give this token only to platform operators. Tenant keys are encrypted using Fernet and public endpoints never return them.
+   Set `DATABASE_URL` to the PostgreSQL connection string. Set `GEMINI_API_KEY` to a Gemini Developer API key, or supply a key in each assistant's settings. Set `DEV_MODE=true` for pages served on localhost. Set `RELAY_OPERATOR_USER_ID` to the trusted operator account UUID from Supabase Authentication → Users. This account signs in with email and password and can manage **all** assistants and bookings. Tenant keys are encrypted using Fernet and public endpoints never return them.
 
 5. Start the server from the repository root and open the dashboard at [localhost:8000](http://localhost:8000).
 
@@ -45,7 +44,7 @@ Relay lets an operator connect a business website, index its content, and embed 
    python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
    ```
 
-6. Sign in, select **Create assistant**, enter the canonical website URL and save. Enter exact hostnames for each production embed site, including any required `www` hostname. Leaving this field empty enables the website hostname. Select **Crawl website** and wait for the indexed chunk count. The operator token stays in page memory and refreshing locks the dashboard.
+6. Sign in, select **Create assistant**, enter the canonical website URL and save. Enter exact hostnames for each production embed site, including any required `www` hostname. Leaving this field empty enables the website hostname. Select **Crawl website** and wait for the indexed chunk count. The Supabase access token stays in page memory and refreshing locks the dashboard.
 
 7. Select **Copy script**, paste it before the closing body tag on the host website, and open the launcher. Test a known product or service, then submit a booking request and refresh **Booking requests**. A localhost API URL works only on your own computer. Use the public HTTPS dashboard to copy the production embed.
 
@@ -78,7 +77,7 @@ Run the offline regression suite from the repository root with `python -m unitte
 | POST /api/widget/chat | Stream JSON SSE frames with text, done or error |
 | GET /widget.js | Browser embed script |
 
-Admin calls require `Authorization: Bearer <ADMIN_TOKEN>`. A settings PUT takes the complete configuration. Omit `api_key` to keep the saved tenant key and send null to remove it. Public widget calls require the browser Origin or Referer. Domain checks control browser embedding. A caller outside a browser can supply these headers. The database-backed chat budget defaults to 60 requests per bot per minute and is configurable with `CHAT_PER_MINUTE`.
+Admin calls require `Authorization: Bearer <SUPABASE_ACCESS_TOKEN>`. A settings PUT takes the complete configuration. Omit `api_key` to keep the saved tenant key and send null to remove it. Public widget calls require the browser Origin or Referer. Domain checks control browser embedding. A caller outside a browser can supply these headers. The database-backed chat budget defaults to 60 requests per bot per minute and is configurable with `CHAT_PER_MINUTE`.
 
 ## Deploy
 
@@ -97,7 +96,7 @@ The widget's Voice button requests microphone access on HTTPS. Allow the Relay W
 
 ## Preview and paid installation
 
-Apply backend/migrations/003_widget_features.sql to an existing database before deploying. The migration preserves installation access for existing bots. New bots start with installation locked. Customers can use Test chatbot in Relay Console before paying. After confirming payment outside Relay, sign in with the operator token and select Unlock after payment on the paid bot. The server enforces the lock for storefront chat and voice. Console previews use a bot-specific pass that expires after 30 minutes.
+Apply backend/migrations/003_widget_features.sql to an existing database before deploying. The migration preserves installation access for existing bots. New bots start with installation locked. Customers can use Test chatbot in Relay Console before paying. After confirming payment outside Relay, sign in with the configured operator’s email and password and select Unlock after payment on the paid bot. The server enforces the lock for storefront chat and voice. Console previews use a bot-specific pass that expires after 30 minutes.
 
 Upload a PNG, JPEG, WebP or GIF logo up to 250 KB in Edit settings. Re-crawl existing product catalogs to collect image URLs. Product cards appear for indexed products referenced in the assistant's reply. Spoken conversations display the transcript inside the widget.
 
@@ -106,3 +105,11 @@ Upload a PNG, JPEG, WebP or GIF logo up to 250 KB in Edit settings. Re-crawl exi
 Apply backend/migrations/004_crawl_permission.sql to an existing database before deploying. The console requires users to confirm permission for the displayed URL each time they queue a crawl. API clients must send JSON with authorized set to true and website_url set to the bot's current URL. Pending jobs created before the migration need to be queued again.
 
 Privacy and terms pages are available at /privacy and /terms. Review them against your actual operating practices and add your business identity, privacy contact and retention details before publishing them to customers.
+
+## Inbox, website diagnostics and live appointments
+
+Apply backend/migrations/005_inbox_calendar.sql before deploying to an existing database. The console shows text conversations, handoff requests, replies, reported unanswered questions and bookings. Visitors can use Ask a person and receive the team's replies while the widget is open. Results count activity captured after enabling this feature. Configure a retention process for stored conversations.
+
+Confirm crawl permission and choose Refresh daily to queue a crawl every 24 hours while the worker is running. A changed URL needs fresh permission. Indexed pages lists source URLs and product chunks with missing image URLs.
+
+Add openings in the Appointment calendar using your browser's local time. The text bot can offer available slots, then reserve the chosen slot after the visitor confirms and provides contact details. The reservation is atomic and sends the existing booking webhook when configured. Requests without a selected slot still go to staff for confirmation. The calendar is hosted in Relay and uses one appointment per opening. Voice directs visitors to text for bookings.

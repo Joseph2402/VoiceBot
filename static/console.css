@@ -157,22 +157,24 @@ input[type="color"] {
   padding: 4px;
 }
 .login {
-  margin-top: 40px;
-  padding: 24px 0;
-  border-top: 2px solid var(--ink);
-  border-bottom: 1px solid var(--line);
   display: grid;
-  grid-template-columns: 1fr 1.5fr;
-  gap: 32px;
-  align-items: center;
+  gap: 24px;
 }
 .login form {
-  display: flex;
-  gap: 12px;
-  align-items: end;
+  display: grid;
+  gap: 16px;
 }
-.login label {
-  flex: 1;
+.login .hint {
+  margin-bottom: 0;
+}
+.sign-in-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sign-in-actions button {
+  flex: 1 1 auto;
+  min-height: 44px;
 }
 .title-row,
 .actions {
@@ -303,13 +305,6 @@ dialog::backdrop {
 #embed-status {
   margin: 8px 0 14px;
 }
-#sign-in {
-  flex-wrap: wrap;
-}
-#sign-in label {
-  min-width: 145px;
-}
-
 body {
   min-height: 100vh;
   background:
@@ -331,9 +326,6 @@ dialog,
   border-radius: 18px;
   padding: clamp(16px, 4vw, 38px);
   box-shadow: 0 20px 60px #00000012;
-}
-.login {
-  margin-top: 32px;
 }
 article {
   padding-right: 12px;
@@ -376,4 +368,80 @@ a {
 }
 .policy p {
   margin-top: 10px;
+}
+
+.console-home:has(.login:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+  column-gap: clamp(32px, 7vw, 96px);
+  row-gap: 20px;
+  align-items: center;
+  padding-block: clamp(48px, 9vw, 112px) clamp(40px, 6vw, 72px);
+}
+.console-home .page-heading h1 {
+  font-size: clamp(44px, 6.5vw, 78px);
+}
+.console-home .intro p {
+  max-width: 37ch;
+}
+.console-home:has(.login:not([hidden])) #notice {
+  grid-column: 2;
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .console-home:has(.login:not([hidden])) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+  .console-home:has(.login:not([hidden])) #notice {
+    grid-column: 1;
+  }
+}
+
+.results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 10px;
+  margin: 16px 0 0;
+}
+.results div,
+.conversation {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+.results dt {
+  color: var(--muted);
+  font-size: 14px;
+}
+.results dd {
+  margin: 3px 0 0;
+  font-size: 25px;
+  font-variant-numeric: tabular-nums;
+}
+.inline-form,
+.inbox-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin: 12px 0;
+}
+.inline-form label {
+  flex: 1 1 160px;
+}
+.conversation {
+  max-height: 280px;
+  overflow: auto;
+}
+.conversation p,
+#sources p,
+#slot-list p {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+details summary {
+  cursor: pointer;
+  margin-top: 12px;
 }

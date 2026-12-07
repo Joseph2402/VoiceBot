@@ -13,13 +13,12 @@
   <body>
     <header>
       <div class="bar">
-        <span class="brand">Relay</span
-        ><span class="context">Operator console</span
+        <span class="brand">Relay</span><span class="context">Console</span
         ><button id="logout" hidden>Lock workspace</button>
       </div>
     </header>
-    <main>
-      <div class="title-row">
+    <main class="console-home">
+      <div class="title-row page-heading">
         <div class="intro">
           <h1>Assistant workspace</h1>
           <p>
@@ -33,26 +32,27 @@
       <div id="login" class="login">
         <div>
           <h2>Workspace sign-in</h2>
-          <p class="hint">
-            Sign in with email and password, or leave email blank to use an
-            operator token.
-          </p>
+          <p class="hint">Sign in with your email and password.</p>
         </div>
         <form id="sign-in">
           <label
-            >Email (optional)<input
+            >Email<input
               id="email"
               type="email"
               autocomplete="username"
+              required
           /></label>
           <label
-            >Password or operator token<input
-              id="token"
+            >Password<input
+              id="password"
               type="password"
               autocomplete="current-password"
-              required /></label
-          ><button class="primary">Sign in</button>
-          <button id="signup" type="submit">Create account</button>
+              required
+          /></label>
+          <div class="sign-in-actions">
+            <button class="primary">Sign in</button>
+            <button id="signup" type="submit">Create account</button>
+          </div>
         </form>
       </div>
       <p id="notice" role="status"></p>
@@ -84,6 +84,11 @@
                 >
               </label>
               <button id="crawl" disabled>Crawl website</button>
+              <button id="schedule-refresh" disabled>Refresh daily</button>
+              <details>
+                <summary>Indexed pages and product images</summary>
+                <div id="sources"></div>
+              </details>
             </section>
             <section>
               <h3>Embed on your website</h3>
@@ -95,6 +100,43 @@
                 <button id="test-chat" class="primary">Test chatbot</button>
                 <button id="toggle-embed" hidden></button>
               </div>
+            </section>
+            <section>
+              <div class="title-row">
+                <h3>Results</h3>
+                <button id="refresh-activity">Refresh results</button>
+              </div>
+              <dl class="results" id="results"></dl>
+            </section>
+            <section>
+              <h3>Conversation inbox</h3>
+              <div id="inbox-list" class="inbox-list"></div>
+              <div id="conversation" class="conversation" hidden></div>
+              <form id="reply-form" class="inline-form" hidden>
+                <label
+                  >Reply to visitor<input
+                    id="visitor-reply"
+                    required
+                    maxlength="4000"
+                /></label>
+                <button type="submit">Send reply</button>
+              </form>
+            </section>
+            <section>
+              <h3>Appointment calendar</h3>
+              <form id="slot-form" class="inline-form">
+                <label
+                  >Service<input id="slot-service" required maxlength="120"
+                /></label>
+                <label
+                  >Date and time<input
+                    id="slot-time"
+                    type="datetime-local"
+                    required
+                /></label>
+                <button type="submit">Add opening</button>
+              </form>
+              <div id="slot-list"></div>
             </section>
             <section>
               <div class="title-row">
