@@ -44,9 +44,22 @@ STATIC = Path(__file__).resolve().parents[1] / "static"
 log = logging.getLogger(__name__)
 
 
+class WidgetLogFilter(logging.Filter):
+    def filter(self, record):
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            path = args[2]
+            if path.startswith("/api/widget/"):
+                record.args = (*args[:2], path.split("?", 1)[0], *args[3:])
+        return True
+
+
 @asynccontextmanager
 async def lifespan(app):
     database.cipher()
+    access_logger = logging.getLogger("uvicorn.access")
+    widget_log_filter = WidgetLogFilter()
+    access_logger.addFilter(widget_log_filter)
     async with (
         await database.pool() as pool,
         httpx.AsyncClient(timeout=60, trust_env=False) as http,
@@ -63,6 +76,7 @@ async def lifespan(app):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            access_logger.removeFilter(widget_log_filter)
 
 
 app = FastAPI(title="Relay • Website assistants", lifespan=lifespan)
@@ -675,7 +689,10 @@ async def chat(request: Request, body: Chat):
                 body.bot_id,
                 exc.response.status_code,
             )
-            yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'
+            if exc.response.status_code == 503:
+                yield 'data: {"error":"The AI service is temporarily busy. Try again in a moment or choose Ask a person."}\n\n'
+            else:
+                yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'
         except Exception as exc:  # noqa: BLE001 - isolate each job or stream failure
             log.warning("Chat failed for %s (%s)", body.bot_id, type(exc).__name__)
             yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'

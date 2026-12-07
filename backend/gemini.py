@@ -63,14 +63,25 @@ class Gemini:
 
     async def stream(self, body):
         url = BASE + quote(CHAT_MODEL, safe="") + ":streamGenerateContent?alt=sse"
-        async with self.client.stream(
-            "POST", url, headers=self.headers, json=body
-        ) as r:
-            r.raise_for_status()
-            async for line in r.aiter_lines():
-                if line.startswith("data:"):
-                    packet = json.loads(line[5:])
-                    for candidate in packet.get("candidates", [])[:1]:
-                        for part in candidate.get("content", {}).get("parts", []):
-                            if not part.get("thought"):
-                                yield part
+        for attempt in range(3):
+            async with self.client.stream(
+                "POST", url, headers=self.headers, json=body
+            ) as r:
+                if r.status_code == 503 and attempt < 2:
+                    await r.aread()
+                    delay = retry_delay(r, attempt)
+                    if delay > 15:
+                        r.raise_for_status()
+                else:
+                    r.raise_for_status()
+                    async for line in r.aiter_lines():
+                        if line.startswith("data:"):
+                            packet = json.loads(line[5:])
+                            for candidate in packet.get("candidates", [])[:1]:
+                                for part in candidate.get("content", {}).get(
+                                    "parts", []
+                                ):
+                                    if not part.get("thought"):
+                                        yield part
+                    return
+            await asyncio.sleep(delay)
