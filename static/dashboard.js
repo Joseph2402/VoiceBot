@@ -268,6 +268,10 @@
   function editor(bot) {
     editing = bot;
     $("settings").reset();
+    $("calendar-hint").textContent = bot?.has_google_calendar_key
+      ? "A key is saved. Upload a replacement or clear the calendar ID to disconnect."
+      : "Share this calendar with your Google service account using Make changes to events.";
+
     $("remove-logo").hidden = !bot?.logo_url;
     $("form-error").textContent = "";
     for (const el of $("settings").elements) {
@@ -293,10 +297,20 @@
       .map((s) => s.trim())
       .filter(Boolean);
     data.booking_webhook_url ||= null;
+    data.google_calendar_id = data.google_calendar_id.trim() || null;
+    data.appointment_minutes = Number(data.appointment_minutes);
     if (!data.api_key) delete data.api_key;
     $("save").disabled = true;
     $("form-error").textContent = "";
     try {
+      const calendarKey = $("google-calendar-key").files[0];
+      if (calendarKey) {
+        if (calendarKey.size > 20000)
+          throw Error("Choose a Google service account JSON key.");
+        if (!data.google_calendar_id)
+          throw Error("Enter the Google Calendar ID.");
+        data.google_calendar_key = await calendarKey.text();
+      }
       const logo = $("logo").files[0];
       if (logo) {
         if (

@@ -1,0 +1,1 @@
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS google_calendar_id text, ADD COLUMN IF NOT EXISTS encrypted_google_calendar_key text, ADD COLUMN IF NOT EXISTS appointment_minutes integer NOT NULL DEFAULT 30;

@@ -113,3 +113,11 @@ Apply backend/migrations/005_inbox_calendar.sql before deploying to an existing 
 Confirm crawl permission and choose Refresh daily to queue a crawl every 24 hours while the worker is running. A changed URL needs fresh permission. Indexed pages lists source URLs and product chunks with missing image URLs.
 
 Add openings in the Appointment calendar using your browser's local time. The text bot can offer available slots, then reserve the chosen slot after the visitor confirms and provides contact details. The reservation is atomic and sends the existing booking webhook when configured. Requests without a selected slot still go to staff for confirmation. The calendar is hosted in Relay and uses one appointment per opening. Voice directs visitors to text for bookings.
+
+## Google Calendar
+
+Apply backend/migrations/006_google_calendar.sql first. Enable the Google Calendar API in Google Cloud, create a service account and download its JSON key. In Google Calendar share the intended calendar with that service account's email and give it Make changes to events access. Under Integrate calendar copy its Calendar ID.
+
+In Relay Edit settings, enter that Calendar ID, set the appointment length and upload the service account JSON. Use a dedicated service account with access limited to the calendars for this assistant. The key is encrypted at rest. Clear the Calendar ID to disconnect the assistant.
+
+The assistant offers openings from the Relay calendar. When a visitor confirms one, Relay checks Google for conflicts and creates an event before confirming the reservation. The event contains the service and appointment time. Contact details remain in Relay. Google Calendar changes made outside Relay do not import new openings or cancel Relay bookings. Use the Conversation inbox to reply to handoffs in the widget.

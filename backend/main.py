@@ -186,6 +186,18 @@ class Settings(BaseModel):
     allowed_domains: list[str] = Field(default_factory=list, max_length=30)
     booking_webhook_url: str | None = Field(default=None, max_length=2000)
     api_key: SecretStr | None = None
+    google_calendar_id: str | None = Field(default=None, max_length=512)
+    appointment_minutes: int = Field(default=30, ge=5, le=480)
+    google_calendar_key: SecretStr | None = None
+
+    @field_validator("google_calendar_key")
+    @classmethod
+    def validate_calendar_key(cls, value):
+        if value:
+            from .calendar import service_account
+
+            service_account(value.get_secret_value())
+        return value
 
     @field_validator("website_url", "booking_webhook_url")
     @classmethod
@@ -204,7 +216,7 @@ class Settings(BaseModel):
         return list(dict.fromkeys(clean))
 
     def columns(self):
-        data = self.model_dump(exclude={"api_key"})
+        data = self.model_dump(exclude={"api_key", "google_calendar_key"})
         if "logo_url" not in self.model_fields_set:
             data.pop("logo_url")
         if not data["allowed_domains"]:
@@ -213,6 +225,16 @@ class Settings(BaseModel):
             key = self.api_key.get_secret_value().strip() if self.api_key else ""
             data["encrypted_api_key"] = (
                 database.cipher().encrypt(key.encode()).decode() if key else None
+            )
+        for field in ("google_calendar_id", "appointment_minutes"):
+            if field not in self.model_fields_set:
+                data.pop(field)
+        if "google_calendar_key" in self.model_fields_set:
+            value = self.google_calendar_key
+            data["encrypted_google_calendar_key"] = (
+                database.cipher().encrypt(value.get_secret_value().encode()).decode()
+                if value
+                else None
             )
         return data
 

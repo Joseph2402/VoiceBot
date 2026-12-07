@@ -217,6 +217,30 @@
           ></label>
         </div>
         <p id="form-error" role="alert"></p>
+        <fieldset class="calendar-settings">
+          <legend>Google Calendar</legend>
+          <p class="hint" id="calendar-hint"></p>
+          <div class="fields">
+            <label
+              >Calendar ID<input name="google_calendar_id" maxlength="512"
+            /></label>
+            <label
+              >Appointment length (minutes)<input
+                name="appointment_minutes"
+                type="number"
+                min="5"
+                max="480"
+                value="30"
+                required
+            /></label>
+            <label class="wide"
+              >Service account JSON key<input
+                id="google-calendar-key"
+                type="file"
+                accept=".json,application/json"
+            /></label>
+          </div>
+        </fieldset>
         <label
           >Chatbot logo
           <input

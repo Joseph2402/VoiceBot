@@ -12,6 +12,7 @@ from pydantic import (
     field_validator,
 )
 
+from .calendar import CalendarUnavailable, reserve
 from .database import EMBED_MODEL, gemini_key
 from .gemini import Gemini
 
@@ -58,7 +59,7 @@ DECLARATION = {
 }
 
 
-async def create_booking(pool, bot, session, booking):
+async def create_booking(pool, http, bot, session, booking):
     data = booking.model_dump(exclude={"slot_id"})
     fingerprint_parts = [value.casefold() for value in data.values()]
     if booking.slot_id:
@@ -87,6 +88,15 @@ async def create_booking(pool, bot, session, booking):
                     if existing
                     else None
                 )
+            if bot.get("google_calendar_id"):
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+                    bot["google_calendar_id"],
+                )
+                if not await reserve(
+                    http, bot, dict(slot, id=booking.slot_id), fingerprint
+                ):
+                    return None
             data["item_or_service"] = slot["service"]
             data["preferred_datetime"] = slot["starts_at"].isoformat()
 
@@ -202,7 +212,13 @@ async def answer(pool, http, bot, request):
             ) not in re.sub(r"\D", "", visitor):
                 yield "What email address and phone number should the business use to follow up?"
                 return
-            result = await create_booking(pool, bot, request.session_id, booking)
+            try:
+                result = await create_booking(
+                    pool, http, bot, request.session_id, booking
+                )
+            except CalendarUnavailable:
+                yield "I couldn't confirm the appointment in Google Calendar. Please try again or ask the team for help."
+                return
             if result is None:
                 yield "That time is no longer available. Ask me for the latest openings."
                 return

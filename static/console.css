@@ -445,3 +445,14 @@ details summary {
   cursor: pointer;
   margin-top: 12px;
 }
+
+.calendar-settings {
+  margin: 16px 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+.calendar-settings .fields {
+  margin-bottom: 0;
+}
