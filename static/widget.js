@@ -7,7 +7,10 @@
     script.dataset.apiUrl || new URL(script.src).origin,
     document.baseURI,
   ).href.replace(/\/$/, "");
-  const key = `relay:${api}:${bot}`;
+  const preview = script.dataset.preview === "true";
+  const lifetime = new AbortController();
+  if (preview) script.addEventListener("relay:close", () => lifetime.abort(), { once: true });
+  const key = `relay:${api}:${bot}${preview ? ":preview" : ""}`;
   let state = {};
   try {
     state = JSON.parse(localStorage.getItem(key)) || {};
@@ -34,14 +37,20 @@
   try {
     const response = await fetch(
       `${api}/api/widget/config/${encodeURIComponent(bot)}`,
-      { credentials: "omit" },
+      { credentials: "omit", signal: lifetime.signal, referrerPolicy: "origin" },
     );
-    if (!response.ok) throw Error();
+    if (!response.ok) {
+      if (preview) script.dispatchEvent(new CustomEvent("relay:error", { detail: response.status }));
+      return;
+    }
     cfg = await response.json();
   } catch {
-    console.warn("Website assistant configuration could not be loaded.");
+    if (lifetime.signal.aborted) return;
+    if (preview) script.dispatchEvent(new CustomEvent("relay:error"));
+    else console.warn("Website assistant configuration could not be loaded.");
     return;
   }
+  if (lifetime.signal.aborted) return;
   const host = document.createElement("div");
   host.style.cssText =
     "all:initial!important;position:fixed!important;inset:auto 18px 18px auto!important;z-index:2147483600!important;display:block!important";
@@ -177,12 +186,23 @@
     } catch { finish("Voice could not start. Allow microphone access on an HTTPS page."); }
   };
   function toggle(open) {
+    if (!open && preview) {
+      script.dispatchEvent(new Event("relay:dismiss"));
+      return;
+    }
     if (!open && stopVoice) stopVoice();
     $(".panel").hidden = !open;
     $(".launch").hidden = open;
     $(".launch").setAttribute("aria-expanded", String(open));
     (open ? $("input") : $(".launch")).focus();
     if (open) $(".log").scrollTop = $(".log").scrollHeight;
+  }
+  if (preview) {
+    lifetime.signal.addEventListener("abort", () => {
+      stopVoice?.();
+      host.remove();
+    }, { once: true });
+    toggle(true);
   }
   $(".launch").onclick = () => toggle(true);
   $(".close").onclick = () => toggle(false);
@@ -205,6 +225,7 @@
     try {
       const res = await fetch(`${api}/api/widget/chat`, {
         method: "POST",
+        signal: lifetime.signal,
         credentials: "omit",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

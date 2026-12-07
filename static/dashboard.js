@@ -100,7 +100,15 @@
     offset = start + rows.length;
     $("more").hidden = rows.length !== 50;
   }
+  let preview;
+  function closePreview() {
+    if (!preview) return;
+    preview.dispatchEvent(new Event("relay:close"));
+    preview.remove();
+    preview = null;
+  }
   async function select(bot) {
+    closePreview();
     selected = bot;
     draw();
     $("bookings").replaceChildren();
@@ -218,6 +226,31 @@
       polling = false;
     }
   }, 3000);
+  $("test-chat").onclick = () => {
+    if (!selected) return;
+    closePreview();
+    notice("");
+    const script = document.createElement("script");
+    script.src = "/widget.js";
+    script.dataset.botId = selected.id;
+    script.dataset.preview = "true";
+    script.addEventListener("relay:error", ({ detail }) => {
+      closePreview();
+      notice(detail === 403
+        ? `Add ${location.hostname} to this bot’s Allowed domains and try again.`
+        : "The chatbot preview could not load. Try again.");
+    });
+    script.onerror = () => {
+      closePreview();
+      notice("The chatbot preview could not load. Try again.");
+    };
+    script.addEventListener("relay:dismiss", () => {
+      closePreview();
+      $("test-chat").focus();
+    });
+    preview = script;
+    document.body.append(script);
+  };
   $("copy").onclick = busy($("copy"), async () => {
     await navigator.clipboard.writeText($("snippet").textContent);
     notice("Embed script copied.");
