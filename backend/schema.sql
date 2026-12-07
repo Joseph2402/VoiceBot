@@ -1,0 +1,49 @@
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+CREATE TYPE business_kind AS ENUM ('ecommerce','service','hybrid');
+CREATE TYPE chunk_kind AS ENUM ('product','service','policy','general');
+CREATE TABLE bots (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text NOT NULL, website_url text NOT NULL,
+ business_type business_kind NOT NULL, brand_color text NOT NULL, welcome_message text NOT NULL,
+ system_prompt_overrides text NOT NULL DEFAULT '', allowed_domains text[] NOT NULL,
+ booking_webhook_url text, encrypted_api_key text, created_at timestamptz NOT NULL DEFAULT now(),
+ ingest_state text NOT NULL DEFAULT 'idle', ingest_detail text NOT NULL DEFAULT '',
+ indexed_model text, indexed_at timestamptz
+);
+CREATE TABLE knowledge_chunks (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bot_id uuid NOT NULL REFERENCES bots ON DELETE CASCADE,
+ source_url text NOT NULL, chunk_type chunk_kind NOT NULL, content text NOT NULL,
+ metadata jsonb NOT NULL, embedding vector(768) NOT NULL
+);
+CREATE INDEX knowledge_cosine ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX knowledge_filters ON knowledge_chunks USING gin (bot_id,metadata);
+CREATE INDEX knowledge_tenant ON knowledge_chunks(bot_id);
+CREATE TABLE bookings (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bot_id uuid NOT NULL REFERENCES bots ON DELETE CASCADE,
+ session_id text NOT NULL, customer_name text NOT NULL, customer_email text NOT NULL, customer_phone text NOT NULL,
+ item_or_service text NOT NULL, preferred_datetime text NOT NULL, status text NOT NULL DEFAULT 'requested',
+ created_at timestamptz NOT NULL DEFAULT now(), fingerprint text NOT NULL, UNIQUE(bot_id,session_id,fingerprint)
+);
+CREATE INDEX booking_feed ON bookings(bot_id,created_at DESC);
+CREATE TABLE webhook_jobs (
+ booking_id uuid PRIMARY KEY REFERENCES bookings ON DELETE CASCADE, url text NOT NULL,
+ attempts int NOT NULL DEFAULT 0, due_at timestamptz NOT NULL DEFAULT now(), delivered_at timestamptz
+);
+CREATE TABLE ingest_jobs (
+ bot_id uuid PRIMARY KEY REFERENCES bots ON DELETE CASCADE, created_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON bots,knowledge_chunks,bookings,webhook_jobs,ingest_jobs FROM PUBLIC;
+-- Prevent direct access through Supabase's generated Data API.
+ALTER TABLE bots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE knowledge_chunks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bookings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webhook_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ingest_jobs ENABLE ROW LEVEL SECURITY;
+CREATE TABLE chat_usage (
+ bot_id uuid PRIMARY KEY REFERENCES bots ON DELETE CASCADE,
+ bucket timestamptz NOT NULL, requests int NOT NULL
+);
+ALTER TABLE chat_usage ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON chat_usage FROM PUBLIC;
+COMMIT;

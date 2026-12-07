@@ -1,0 +1,11 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+pydantic[email]>=2.10,<3
+asyncpg>=0.30,<1
+cryptography>=44
+beautifulsoup4>=4.12,<5
+markdownify>=1.1,<2
+aiohttp>=3.12,<4
+httpx>=0.28,<1
+python-dotenv>=1,<2
+defusedxml>=0.7,<1

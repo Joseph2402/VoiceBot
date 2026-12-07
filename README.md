@@ -1,0 +1,90 @@
+# Relay website assistants
+
+Relay lets an operator connect a business website, index its content, and embed a conversational booking assistant with one script. FastAPI serves the dashboard, public API and zero-dependency Shadow DOM widget. PostgreSQL stores tenant-scoped knowledge, requests and background jobs.
+
+## Run locally
+
+1. Install Python 3.11 or newer. Start PostgreSQL with pgvector 0.8+ and the standard contrib extensions. For a new local database with Docker, run the following command. The volume keeps data across restarts.
+
+   ```sh
+   docker run --name relay-db -e POSTGRES_USER=chatbot -e POSTGRES_PASSWORD=chatbot -e POSTGRES_DB=chatbot -p 127.0.0.1:5432:5432 -v relay-data:/var/lib/postgresql/data -d pgvector/pgvector:pg16
+   ```
+
+2. From the repository root, apply the initial migration once to the empty database. With Docker, the following commands work on Windows, macOS and Linux.
+
+   ```sh
+   docker cp backend/schema.sql relay-db:/tmp/relay-schema.sql
+   docker exec relay-db psql -U chatbot -d chatbot -v ON_ERROR_STOP=1 -f /tmp/relay-schema.sql
+   ```
+
+   With an existing PostgreSQL instance, run `psql -v ON_ERROR_STOP=1 -d DATABASE_NAME -f backend/schema.sql` using a role allowed to create the extensions. On Supabase, run the migration in the SQL Editor and include the extension schema (typically `extensions`) on the application's search path. Use a direct or session-mode connection. RLS is enabled without public policies. The backend connects as the table owner or a dedicated trusted server role with the necessary table access and RLS bypass. Keep this role private.
+
+3. Create and activate a virtual environment, then install the service.
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install -r backend/requirements.txt
+   Copy-Item backend/.env.example backend/.env
+   ```
+
+   On macOS or Linux, use `source .venv/bin/activate` and `cp backend/.env.example backend/.env`.
+
+4. Generate independent secrets for `ADMIN_TOKEN` and `ENCRYPTION_KEY` and place them in `backend/.env`. The following commands print each value in that order. Keep the encryption key stable and back it up so saved tenant keys remain readable.
+
+   ```sh
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+
+   Set `DATABASE_URL` to the PostgreSQL connection string. Set `GEMINI_API_KEY` to a Gemini Developer API key, or supply a key in each assistant's settings. Set `DEV_MODE=true` for pages served on localhost. The operator token authorizes access to **all** assistants and bookings. Give this token only to platform operators. Tenant keys are encrypted using Fernet and public endpoints never return them.
+
+5. Start the server from the repository root and open the dashboard at [localhost:8000](http://localhost:8000).
+
+   ```sh
+   python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+   ```
+
+6. Sign in, select **Create assistant**, enter the canonical website URL and save. Enter exact hostnames for each production embed site, including any required `www` hostname. Leaving this field empty enables the website hostname. Select **Crawl website** and wait for the indexed chunk count. The operator token stays in page memory and refreshing locks the dashboard.
+
+7. Select **Copy script**, paste it before the closing body tag on the host website, and open the launcher. Test a known product or service, then submit a booking request and refresh **Booking requests**. A localhost API URL works only on your own computer. Use the public HTTPS dashboard to copy the production embed.
+
+## Model settings
+
+`CHAT_MODEL` defaults to the specified `gemini-2.5-flash`. Model eligibility and routing depend on the Gemini project. Set this to a Flash model available to your project that supports `streamGenerateContent` and function calling. Google retired `text-embedding-004` in January 2026. Relay uses `gemini-embedding-001` with retrieval task types and a 768-dimensional output. If you change `EMBEDDING_MODEL`, choose a model supporting the same batch API and fields, restart every replica and re-ingest every bot. Relay checks the stored model identifier before retrieval. [Google model lifecycle](https://ai.google.dev/gemini-api/docs/deprecations)
+
+## Ingestion and booking behavior
+
+- The crawler probes the public Shopify product feed and cart currency, reads JSON-LD offers, follows nested XML sitemaps and falls back to same-origin links. Variant records retain published price, SKU, availability and URL. Missing fields stay unknown. The crawler reads server-rendered HTML. Client-rendered catalogs need accessible structured data or a product feed.
+- `PAGE_LIMIT` defaults to 50 HTML pages and up to 50 feed products per crawl. Limits also apply to sitemap files, response size, crawl duration and total chunks. Use a canonical website URL after any cross-host redirect. The network client checks resolved addresses and follows bounded same-host redirects on page fetches. Webhooks use the exact configured destination.
+- Embeddings are batched. A transaction replaces the old index only after the new index succeeds. Background workers claim database jobs with row locks. An interrupted transaction rolls back and its queued job is available after restart.
+- The assistant retrieves up to six chunks filtered by bot ID. It collects contact information and the preferred time, asks for confirmation and records a request. The business confirms actual availability. A unique fingerprint deduplicates identical requests in the same bot and session.
+- Booking creation and webhook enqueue share a transaction. The worker posts the booking JSON, including its ID and contact fields, to the configured URL. Receivers must deduplicate using the booking ID or the `Idempotency-Key` header. A 2xx response marks delivery. Failed deliveries retry up to eight times with exponential backoff starting at 30 seconds. The dashboard displays delivery status. An operator can requeue a failed job after correcting its destination by updating that job's `url`, resetting `attempts` to zero and setting `due_at=now()`.
+- Widget history and session IDs persist in the embedding origin's local storage, scoped by API URL and bot. History can include personal information supplied by visitors. Clearing the site's storage clears the local conversation. Booking records persist on the server.
+
+## HTTP interface
+
+Run the offline regression suite from the repository root with `python -m unittest discover -s tests -v`. It covers Shopify variants and currency, nested sitemap discovery, JSON-LD offers, chunk overlap, domain defaults and private destination rejection.
+
+| Method and path | Purpose |
+| --- | --- |
+| GET / | Operator dashboard |
+| GET /healthz | Database readiness |
+| GET, POST /api/bots | List or create assistants |
+| GET, PUT, DELETE /api/bots/{id} | Read, replace settings, or permanently delete a bot and its records |
+| POST /api/bots/{id}/ingest | Queue a crawl and return HTTP 202 |
+| GET /api/bots/{id}/bookings?offset=0 | Read 50 bookings, newest first |
+| GET /api/widget/config/{id} | Public branding on an allowed origin |
+| POST /api/widget/chat | Stream JSON SSE frames with text, done or error |
+| GET /widget.js | Browser embed script |
+
+Admin calls require `Authorization: Bearer <ADMIN_TOKEN>`. A settings PUT takes the complete configuration. Omit `api_key` to keep the saved tenant key and send null to remove it. Public widget calls require the browser Origin or Referer. Domain checks control browser embedding. A caller outside a browser can supply these headers. The database-backed chat budget defaults to 60 requests per bot per minute and is configurable with `CHAT_PER_MINUTE`.
+
+## Deploy
+
+1. Provision persistent PostgreSQL, enable backups, apply the migration, and set a TLS-enabled connection string using your database provider's certificate settings.
+2. Deploy the repository to a long-running Python service. Install the requirements, set secrets through the host's secret manager and run `python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000`. Use your host's assigned port where required. Keep at least one replica running for background processing. Each Uvicorn worker opens a pool of up to 12 database connections.
+3. Terminate HTTPS at the reverse proxy. Disable proxy buffering and compression for `/api/widget/chat`, allow streaming requests for at least 125 seconds, and configure a request-body limit (e.g. 1 MiB) and per-client rate limits. Route all paths to FastAPI. Use `/healthz` for readiness.
+4. Keep `DEV_MODE=false`, restrict the operator dashboard and admin API to authorized staff, and allow outbound HTTPS to Gemini, tenant sites and webhook receivers. Use HTTPS webhook URLs for customer data. Configure your booking retention policy and server-side backups.
+5. On sites with a Content Security Policy, allow the service origin in `script-src` and `connect-src`. The widget injects a Shadow DOM stylesheet and host styles. Verify compatibility with any policy that restricts inline styles. Use a publicly reachable HTTPS service origin for the embed.
+6. Before release, crawl a representative production website, verify a sourced answer using the deployed Gemini key, submit a test booking, and confirm receipt at your webhook destination. Review failed crawls, webhook status and Gemini quota during operation.
