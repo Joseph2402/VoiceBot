@@ -8,6 +8,9 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-3.5-flash-lite")
+SEARCH_MODE = os.getenv("SEARCH_MODE", "postgres").strip().lower()
+if SEARCH_MODE not in {"postgres", "gemini"}:
+    raise ValueError("SEARCH_MODE must be postgres or gemini.")
 EMBED_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
 PUBLIC_FIELDS = "name, brand_color, welcome_message, business_type, logo_url"
 ADMIN_FIELDS = (

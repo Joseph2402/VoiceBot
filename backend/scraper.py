@@ -11,7 +11,7 @@ from defusedxml import ElementTree
 from markdownify import markdownify
 
 from . import network
-from .database import EMBED_MODEL, gemini_key
+from .database import EMBED_MODEL, SEARCH_MODE, gemini_key
 from .gemini import Gemini
 
 PAGE_LIMIT = max(1, min(500, int(os.getenv("PAGE_LIMIT", "50"))))
@@ -226,12 +226,16 @@ async def crawl(client, site, limit):
 
 
 async def rebuild(conn, http, bot):
-    gemini = Gemini(http, gemini_key(bot))
+    gemini = Gemini(http, gemini_key(bot)) if SEARCH_MODE == "gemini" else None
     seen = set()
     batch = []
 
     async def insert():
-        vectors = await gemini.embed([row[2] for row in batch])
+        vectors = (
+            await gemini.embed([row[2] for row in batch])
+            if gemini
+            else [None] * len(batch)
+        )
         await conn.executemany(
             """INSERT INTO knowledge_chunks
             (bot_id,source_url,chunk_type,content,metadata,embedding)
@@ -263,6 +267,6 @@ async def rebuild(conn, http, bot):
         """UPDATE bots SET indexed_model=$2,indexed_at=now(),ingest_state='ready',
                        ingest_detail=$3 WHERE id=$1""",
         bot["id"],
-        EMBED_MODEL,
+        EMBED_MODEL if gemini else "postgres",
         f"{len(seen)} chunks indexed",
     )

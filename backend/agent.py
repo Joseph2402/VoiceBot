@@ -13,7 +13,7 @@ from pydantic import (
 )
 
 from .calendar import CalendarUnavailable, reserve
-from .database import EMBED_MODEL, gemini_key
+from .database import EMBED_MODEL, SEARCH_MODE, gemini_key
 from .gemini import Gemini
 
 PROMPT = """You are the business's website assistant. Answer business questions only from the
@@ -130,15 +130,26 @@ async def create_booking(pool, http, bot, session, booking):
 async def answer(pool, http, bot, request):
     gemini = Gemini(http, gemini_key(bot))
     rows = []
-    if bot["indexed_model"]:
-        if bot["indexed_model"] != EMBED_MODEL:
-            raise ValueError("Re-index required after embedding model change.")
+    if SEARCH_MODE == "gemini" and bot["indexed_model"] == EMBED_MODEL:
         (vector,) = await gemini.embed([request.message], query=True)
         rows = await pool.fetch(
             """SELECT source_url,content,metadata FROM knowledge_chunks
-            WHERE bot_id=$1 ORDER BY embedding <=> $2::text::vector LIMIT 6""",
+            WHERE bot_id=$1 AND embedding IS NOT NULL ORDER BY embedding <=> $2::text::vector LIMIT 6""",
             bot["id"],
             vector,
+        )
+    elif bot["indexed_model"]:
+        rows = await pool.fetch(
+            """WITH terms AS (
+                SELECT to_tsquery('simple', string_agg(quote_literal(word), ' | ')) AS query
+                FROM unnest(tsvector_to_array(to_tsvector('simple', $2))) AS words(word)
+                WHERE word NOT IN ('a','an','and','are','for','how','i','in','is','me','of','on','or','the','to','what','you')
+            )
+            SELECT source_url,content,metadata FROM knowledge_chunks CROSS JOIN terms
+            WHERE bot_id=$1 AND to_tsvector('simple', content) @@ query
+            ORDER BY ts_rank(to_tsvector('simple', content), query) DESC, id LIMIT 6""",
+            bot["id"],
+            request.message,
         )
     slots = await pool.fetch(
         """SELECT id, service, starts_at FROM appointment_slots WHERE bot_id=$1

@@ -16,10 +16,12 @@ CREATE TABLE bots (
 CREATE TABLE knowledge_chunks (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bot_id uuid NOT NULL REFERENCES bots ON DELETE CASCADE,
  source_url text NOT NULL, chunk_type chunk_kind NOT NULL, content text NOT NULL,
- metadata jsonb NOT NULL, embedding vector(768) NOT NULL
+ metadata jsonb NOT NULL, embedding vector(768)
 );
 CREATE INDEX knowledge_cosine ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX knowledge_filters ON knowledge_chunks USING gin (bot_id,metadata);
+CREATE INDEX IF NOT EXISTS knowledge_full_text ON knowledge_chunks USING gin
+    (to_tsvector('simple'::regconfig, content));
 CREATE INDEX knowledge_tenant ON knowledge_chunks(bot_id);
 CREATE TABLE bookings (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bot_id uuid NOT NULL REFERENCES bots ON DELETE CASCADE,

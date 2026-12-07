@@ -121,3 +121,7 @@ Apply backend/migrations/006_google_calendar.sql first. Enable the Google Calend
 In Relay Edit settings, enter that Calendar ID, set the appointment length and upload the service account JSON. Use a dedicated service account with access limited to the calendars for this assistant. The key is encrypted at rest. Clear the Calendar ID to disconnect the assistant.
 
 The assistant offers openings from the Relay calendar. When a visitor confirms one, Relay checks Google for conflicts and creates an event before confirming the reservation. The event contains the service and appointment time. Contact details remain in Relay. Google Calendar changes made outside Relay do not import new openings or cancel Relay bookings. Use the Conversation inbox to reply to handoffs in the widget.
+
+## Search without Gemini embedding quota
+
+Apply backend/migrations/007_postgres_search.sql before deploying to an existing database. PostgreSQL full-text search is the default. It indexes crawled text and retrieves relevant passages without calling Gemini embeddings. Previously indexed pages can be searched immediately. Gemini still generates chat replies. Set SEARCH_MODE=gemini and re-crawl to opt into vector embeddings again.
