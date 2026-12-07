@@ -43,6 +43,12 @@ async def ingest_once(pool, http):
             detail = "Crawl failed. Check the website, model access and Gemini quota."
             if isinstance(exc, httpx.HTTPStatusError):
                 detail = f"Gemini returned HTTP {exc.response.status_code}. Check the key, model and quota."
+                if exc.response.status_code == 429:
+                    detail = (
+                        "Gemini's embedding limit is blocking this crawl. Check the Gemini "
+                        "project's rate limits and retry when quota is available. "
+                        "Any previously indexed content is still available."
+                    )
             log.warning("Ingestion failed for %s (%s)", bot_id, type(exc).__name__)
             await conn.execute(
                 "UPDATE bots SET ingest_state='failed',ingest_detail=$2 WHERE id=$1",

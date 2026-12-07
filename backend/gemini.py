@@ -1,10 +1,27 @@
+import asyncio
 import json
 import math
+import random
 from urllib.parse import quote
 
 from .database import CHAT_MODEL, EMBED_MODEL
 
 BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
+
+
+def retry_delay(response, attempt):
+    delays = [min(30, 2 ** (attempt + 1)) + random.random()]
+    try:
+        delays.append(float(response.headers.get("Retry-After", "0")))
+    except ValueError:
+        pass
+    try:
+        for detail in response.json()["error"].get("details", []):
+            if detail.get("@type") == "type.googleapis.com/google.rpc.RetryInfo":
+                delays.append(float(detail["retryDelay"].removesuffix("s")))
+    except (ValueError, KeyError, AttributeError, TypeError):
+        pass
+    return max(delays)
 
 
 class Gemini:
@@ -23,11 +40,19 @@ class Gemini:
             }
             for t in texts
         ]
-        r = await self.client.post(
-            BASE + quote(EMBED_MODEL, safe="") + ":batchEmbedContents",
-            headers=self.headers,
-            json={"requests": requests},
-        )
+        retries = 0 if query else 4
+        for attempt in range(retries + 1):
+            r = await self.client.post(
+                BASE + quote(EMBED_MODEL, safe="") + ":batchEmbedContents",
+                headers=self.headers,
+                json={"requests": requests},
+            )
+            if r.status_code != 429 or attempt == retries:
+                break
+            delay = retry_delay(r, attempt)
+            if delay > 120:
+                break
+            await asyncio.sleep(delay)
         r.raise_for_status()
         vectors = [entry["values"] for entry in r.json()["embeddings"]]
         if len(vectors) != len(texts) or any(
