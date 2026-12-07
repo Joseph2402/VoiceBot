@@ -8,8 +8,13 @@
     document.baseURI,
   ).href.replace(/\/$/, "");
   const preview = script.dataset.preview === "true";
+  const access = script.dataset.previewAccess;
+  const query = access ? "?preview=" + encodeURIComponent(access) : "";
   const lifetime = new AbortController();
-  if (preview) script.addEventListener("relay:close", () => lifetime.abort(), { once: true });
+  if (preview)
+    script.addEventListener("relay:close", () => lifetime.abort(), {
+      once: true,
+    });
   const key = `relay:${api}:${bot}${preview ? ":preview" : ""}`;
   let state = {};
   try {
@@ -36,11 +41,18 @@
   let cfg;
   try {
     const response = await fetch(
-      `${api}/api/widget/config/${encodeURIComponent(bot)}`,
-      { credentials: "omit", signal: lifetime.signal, referrerPolicy: "origin" },
+      `${api}/api/widget/config/${encodeURIComponent(bot)}${query}`,
+      {
+        credentials: "omit",
+        signal: lifetime.signal,
+        referrerPolicy: "origin",
+      },
     );
     if (!response.ok) {
-      if (preview) script.dispatchEvent(new CustomEvent("relay:error", { detail: response.status }));
+      if (preview)
+        script.dispatchEvent(
+          new CustomEvent("relay:error", { detail: response.status }),
+        );
       return;
     }
     cfg = await response.json();
@@ -60,6 +72,10 @@
   :host{--brand:#176256;--ink:#192b27;--muted:#51655e;--line:#d6dfd9;--paper:#fff;--soft:#edf3ee;--onbrand:white}
   *{box-sizing:border-box} .wrap{all:initial;font:16px/1.45 system-ui,sans-serif;color:var(--ink);direction:ltr}
   [hidden]{display:none!important}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+  header img{width:32px;height:32px;border-radius:6px;object-fit:contain;margin-right:10px}header strong{margin-right:auto}
+  .products{margin:0 0 12px}.product{display:block;border:1px solid var(--line);border-radius:12px;overflow:hidden;color:var(--ink);text-decoration:none;padding:10px;background:var(--paper)}
+  .product img{display:block;width:100%;height:130px;object-fit:contain;margin-bottom:8px}
+  .product-nav{display:flex;align-items:center;justify-content:space-between;margin-top:6px}.product-nav button,.voice{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:8px;padding:6px 9px}
   .launch,.send{background:var(--brand);color:var(--onbrand);border:0;border-radius:30px;padding:12px 20px;font-weight:650}
   .launch{float:right;box-shadow:0 4px 18px #142c2329}.panel{width:min(375px,calc(100vw - 36px));height:min(540px,calc(100dvh - 42px));display:flex;flex-direction:column;border:1px solid var(--line);border-radius:18px;background:var(--paper);box-shadow:0 12px 40px #142c232a;overflow:hidden}
   header{display:flex;align-items:center;justify-content:space-between;padding:15px 17px;background:var(--brand);color:var(--onbrand)}header strong{overflow-wrap:anywhere}
@@ -84,6 +100,60 @@
     );
   }
   $("header strong").textContent = cfg.name;
+  if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(cfg.logo_url || "")) {
+    const logo = document.createElement("img");
+    logo.src = cfg.logo_url;
+    logo.alt = "";
+    $("header strong").before(logo);
+  }
+  function showProducts(products) {
+    const items = products.filter((item) =>
+      /^https?:\/\//i.test(item.product_url),
+    );
+    if (!items.length) return;
+    const section = document.createElement("section");
+    section.className = "products";
+    section.setAttribute("aria-label", "Products");
+    section.innerHTML =
+      '<a class="product" target="_blank" rel="noopener noreferrer"></a><div class="product-nav"><button type="button" aria-label="Previous product">←</button><span aria-live="polite"></span><button type="button" aria-label="Next product">→</button></div>';
+    const card = section.querySelector("a"),
+      [previous, next] = section.querySelectorAll("button");
+    let index = 0;
+    function draw() {
+      const item = items[index];
+      card.href = item.product_url;
+      card.textContent =
+        item.title +
+        (item.price != null
+          ? " · " + [item.currency, item.price].filter(Boolean).join(" ")
+          : "");
+      if (/^https:\/\//i.test(item.image_url || "")) {
+        const image = document.createElement("img");
+        image.src = item.image_url;
+        image.alt = "";
+        image.loading = "lazy";
+        image.referrerPolicy = "no-referrer";
+        image.onerror = () => image.remove();
+        card.prepend(image);
+      }
+      section.querySelector("span").textContent =
+        `${index + 1} of ${items.length}`;
+      previous.disabled = index === 0;
+      next.disabled = index === items.length - 1;
+    }
+    previous.onclick = () => {
+      index--;
+      draw();
+    };
+    next.onclick = () => {
+      index++;
+      draw();
+    };
+    section.querySelector(".product-nav").hidden = items.length < 2;
+    draw();
+    $(".log").append(section);
+    $(".log").scrollTop = $(".log").scrollHeight;
+  }
   function inline(parent, text) {
     const rx = /(\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/gi;
     let end = 0;
@@ -132,18 +202,31 @@
   history.forEach((h) => message(h.role, h.content));
   let stopVoice = null;
   $(".voice").onclick = async () => {
-    if (stopVoice) { stopVoice(); return; }
-    let context, mic, socket, processor, ended = false, cursor = 0;
+    if (stopVoice) {
+      stopVoice();
+      return;
+    }
+    let context,
+      mic,
+      socket,
+      processor,
+      ended = false,
+      cursor = 0;
     const playing = new Set();
-    const clearAudio = () => { for (const node of playing) node.stop(); playing.clear(); cursor = 0; };
+    let transcript = {};
+    const clearAudio = () => {
+      for (const node of playing) node.stop();
+      playing.clear();
+      cursor = 0;
+    };
     const finish = (message = "") => {
       if (ended) return;
       ended = true;
       processor?.disconnect();
-      mic?.getTracks().forEach(t => t.stop());
+      mic?.getTracks().forEach((t) => t.stop());
       clearAudio();
       socket?.close();
-      if (context) context.close().catch(()=>{});
+      if (context) context.close().catch(() => {});
       $(".voice").textContent = "Voice";
       $(".status").textContent = message;
       stopVoice = null;
@@ -152,38 +235,91 @@
     $(".voice").textContent = "End voice";
     $(".status").textContent = "Connecting microphone…";
     try {
-      context = new AudioContext({sampleRate:16000});
+      context = new AudioContext({ sampleRate: 16000 });
       await context.resume();
-      mic = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}});
-      if (ended) { mic.getTracks().forEach(t=>t.stop()); return; }
-      const url = new URL(api+"/api/widget/voice/"+encodeURIComponent(bot));
+      mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true },
+      });
+      if (ended) {
+        mic.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const url = new URL(
+        api + "/api/widget/voice/" + encodeURIComponent(bot) + query,
+      );
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
-      socket.onclose = e => finish(e.code===1000 ? "Voice session ended." : "Voice disconnected. Check model access or try again.");
-      socket.onmessage = e => {
+      socket.onclose = (e) =>
+        finish(
+          e.code === 1000
+            ? "Voice session ended."
+            : "Voice disconnected. Check model access or try again.",
+        );
+      socket.onmessage = (e) => {
         if (ended) return;
         if (e.data === "ready") {
           const source = context.createMediaStreamSource(mic);
-          processor = context.createScriptProcessor(2048,1,1);
-          processor.onaudioprocess = event => {
-            if(socket.readyState!==WebSocket.OPEN || socket.bufferedAmount>65536)return;
-            const samples=event.inputBuffer.getChannelData(0);
-            socket.send(Int16Array.from(samples,x=>Math.max(-1,Math.min(1,x))*32767));
+          processor = context.createScriptProcessor(2048, 1, 1);
+          processor.onaudioprocess = (event) => {
+            if (
+              socket.readyState !== WebSocket.OPEN ||
+              socket.bufferedAmount > 65536
+            )
+              return;
+            const samples = event.inputBuffer.getChannelData(0);
+            socket.send(
+              Int16Array.from(
+                samples,
+                (x) => Math.max(-1, Math.min(1, x)) * 32767,
+              ),
+            );
           };
-          source.connect(processor); processor.connect(context.destination);
+          source.connect(processor);
+          processor.connect(context.destination);
           $(".status").textContent = "Listening · microphone on";
-        } else if(e.data==="interrupted") { clearAudio(); }
-        else if(e.data instanceof ArrayBuffer) {
-          const samples=new Int16Array(e.data);
-          const buffer=context.createBuffer(1,samples.length,24000);
-          buffer.copyToChannel(Float32Array.from(samples,x=>x/32768),0);
-          const node=context.createBufferSource(); node.buffer=buffer; node.connect(context.destination);
-          cursor=Math.max(context.currentTime,cursor); node.start(cursor); cursor+=buffer.duration;
-          playing.add(node); node.onended=()=>playing.delete(node);
+        } else if (e.data === "interrupted") {
+          clearAudio();
+          transcript = {};
+        } else if (e.data === "turn-complete") {
+          transcript = {};
+        } else if (typeof e.data === "string") {
+          try {
+            const packet = JSON.parse(e.data);
+            if (
+              packet.transcript &&
+              ["user", "assistant"].includes(packet.role)
+            ) {
+              const line = (transcript[packet.role] ||= message(
+                packet.role,
+                "",
+              ));
+              line.textContent += packet.transcript;
+              $(".log").scrollTop = $(".log").scrollHeight;
+            }
+          } catch {}
+        } else if (e.data instanceof ArrayBuffer) {
+          const samples = new Int16Array(e.data);
+          const buffer = context.createBuffer(1, samples.length, 24000);
+          buffer.copyToChannel(
+            Float32Array.from(samples, (x) => x / 32768),
+            0,
+          );
+          const node = context.createBufferSource();
+          node.buffer = buffer;
+          node.connect(context.destination);
+          cursor = Math.max(context.currentTime, cursor);
+          node.start(cursor);
+          cursor += buffer.duration;
+          playing.add(node);
+          node.onended = () => playing.delete(node);
         }
       };
-    } catch { finish("Voice could not start. Allow microphone access on an HTTPS page."); }
+    } catch {
+      finish(
+        "Voice could not start. Allow microphone access on an HTTPS page.",
+      );
+    }
   };
   function toggle(open) {
     if (!open && preview) {
@@ -198,10 +334,14 @@
     if (open) $(".log").scrollTop = $(".log").scrollHeight;
   }
   if (preview) {
-    lifetime.signal.addEventListener("abort", () => {
-      stopVoice?.();
-      host.remove();
-    }, { once: true });
+    lifetime.signal.addEventListener(
+      "abort",
+      () => {
+        stopVoice?.();
+        host.remove();
+      },
+      { once: true },
+    );
     toggle(true);
   }
   $(".launch").onclick = () => toggle(true);
@@ -223,7 +363,7 @@
       bubble,
       done = false;
     try {
-      const res = await fetch(`${api}/api/widget/chat`, {
+      const res = await fetch(`${api}/api/widget/chat${query}`, {
         method: "POST",
         signal: lifetime.signal,
         credentials: "omit",
@@ -254,6 +394,7 @@
           if (!frame.startsWith("data:")) continue;
           const packet = JSON.parse(frame.slice(5));
           if (packet.error) throw Error(packet.error);
+          if (Array.isArray(packet.products)) showProducts(packet.products);
           if (packet.text) {
             bubble ||= message("assistant", "");
             reply += packet.text;

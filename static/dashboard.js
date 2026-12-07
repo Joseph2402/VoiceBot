@@ -7,6 +7,7 @@
     editing = null,
     offset = 0,
     epoch = 0;
+  let operator = false;
   const notice = (text) => {
     $("notice").textContent = text;
   };
@@ -66,8 +67,17 @@
     $("crawl-state").textContent =
       selected.ingest_detail || "This website has not been indexed yet.";
     $("crawl").disabled = selected.ingest_state === "pending";
-    $("snippet").textContent =
-      `<script defer src="${location.origin}/widget.js" data-bot-id="${selected.id}" data-api-url="${location.origin}"></script>`;
+    $("snippet").hidden = $("copy").hidden = !selected.embed_enabled;
+    $("embed-status").textContent = selected.embed_enabled
+      ? "Website installation enabled."
+      : "Test your assistant here. Website installation unlocks after payment.";
+    $("toggle-embed").hidden = !operator;
+    $("toggle-embed").textContent = selected.embed_enabled
+      ? "Lock installation"
+      : "Unlock after payment";
+    $("snippet").textContent = selected.embed_enabled
+      ? `<script defer src="${location.origin}/widget.js" data-bot-id="${selected.id}" data-api-url="${location.origin}"></script>`
+      : "";
   }
   async function loadBookings(reset = true) {
     if (!selected) return;
@@ -126,19 +136,28 @@
     token = $("token").value.trim();
     await busy(ev.submitter, async () => {
       if ($("email").value.trim()) {
-        const response = await fetch(signup ? "/api/signup" : "/api/login", {method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({email:$("email").value.trim(),password:$("token").value})});
+        const response = await fetch(signup ? "/api/signup" : "/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: $("email").value.trim(),
+            password: $("token").value,
+          }),
+        });
         const data = await response.json();
         if (!response.ok) throw Error(data.detail || "Sign-in failed.");
         if (signup && !data.access_token) {
           token = "";
           $("token").value = "";
-          notice("Check your inbox for a confirmation link, then return here to sign in. If you already have an account, sign in with your password.");
+          notice(
+            "Check your inbox for a confirmation link, then return here to sign in. If you already have an account, sign in with your password.",
+          );
           return;
         }
         token = data.access_token;
       }
       bots = await api();
+      operator = !$("email").value.trim();
       $("login").hidden = true;
       $("logout").hidden = false;
       $("new").hidden = false;
@@ -151,6 +170,7 @@
   function editor(bot) {
     editing = bot;
     $("settings").reset();
+    $("remove-logo").hidden = !bot?.logo_url;
     $("form-error").textContent = "";
     for (const el of $("settings").elements) {
       if (!el.name || !bot || el.name === "api_key") continue;
@@ -179,6 +199,22 @@
     $("save").disabled = true;
     $("form-error").textContent = "";
     try {
+      const logo = $("logo").files[0];
+      if (logo) {
+        if (
+          !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
+            logo.type,
+          ) ||
+          logo.size > 250 * 1024
+        )
+          throw Error("Choose a PNG, JPEG, WebP or GIF up to 250 KB.");
+        data.logo_url = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(Error("The logo could not be read."));
+          reader.readAsDataURL(logo);
+        });
+      } else if ($("clear-logo").checked) data.logo_url = null;
       const saved = await api(
         editing ? "/" + editing.id : "",
         editing ? "PUT" : "POST",
@@ -226,19 +262,34 @@
       polling = false;
     }
   }, 3000);
-  $("test-chat").onclick = () => {
+  $("toggle-embed").onclick = busy($("toggle-embed"), async () => {
+    const bot = selected;
+    if (!bot) return;
+    Object.assign(
+      bot,
+      await api(`/${bot.id}/embed?enabled=${!bot.embed_enabled}`, "PUT"),
+    );
+    draw();
+  });
+  $("test-chat").onclick = busy($("test-chat"), async () => {
     if (!selected) return;
     closePreview();
     notice("");
+    const botId = selected.id;
+    const { preview: access } = await api(`/${botId}/preview`, "POST");
+    if (selected?.id !== botId) return;
     const script = document.createElement("script");
     script.src = "/widget.js";
     script.dataset.botId = selected.id;
     script.dataset.preview = "true";
+    script.dataset.previewAccess = access;
     script.addEventListener("relay:error", ({ detail }) => {
       closePreview();
-      notice(detail === 403
-        ? `Add ${location.hostname} to this bot’s Allowed domains and try again.`
-        : "The chatbot preview could not load. Try again.");
+      notice(
+        detail === 403
+          ? `Add ${location.hostname} to this bot’s Allowed domains and try again.`
+          : "The chatbot preview could not load. Try again.",
+      );
     });
     script.onerror = () => {
       closePreview();
@@ -250,7 +301,7 @@
     });
     preview = script;
     document.body.append(script);
-  };
+  });
   $("copy").onclick = busy($("copy"), async () => {
     await navigator.clipboard.writeText($("snippet").textContent);
     notice("Embed script copied.");

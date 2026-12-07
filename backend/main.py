@@ -1,4 +1,5 @@
 import asyncio
+import time
 import hmac
 import json
 import logging
@@ -79,14 +80,21 @@ class Login(BaseModel):
 async def signup(body: Login):
     base, key = auth_config()
     result = await app.state.http.post(
-        base + "/signup", headers={"apikey": key},
+        base + "/signup",
+        headers={"apikey": key},
         json={"email": body.email, "password": body.password.get_secret_value()},
     )
     if result.status_code == 429:
         raise HTTPException(429, "Too many attempts. Please try again later.")
     if not result.is_success:
-        raise HTTPException(400, "Signup failed. Check the email and password, or sign in if you already have an account.")
-    return JSONResponse({"access_token": result.json().get("access_token")}, headers={"Cache-Control":"no-store"})
+        raise HTTPException(
+            400,
+            "Signup failed. Check the email and password, or sign in if you already have an account.",
+        )
+    return JSONResponse(
+        {"access_token": result.json().get("access_token")},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/login")
@@ -141,6 +149,11 @@ class Settings(BaseModel):
         extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True
     )
     name: str = Field(min_length=1, max_length=100)
+    logo_url: str | None = Field(
+        default=None,
+        pattern=r"^data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$",
+        max_length=350000,
+    )
     website_url: str = Field(min_length=1, max_length=2000)
     business_type: Literal["ecommerce", "service", "hybrid"]
     brand_color: str = Field(default="#176256", pattern=r"^#[0-9a-fA-F]{6}$")
@@ -170,6 +183,8 @@ class Settings(BaseModel):
 
     def columns(self):
         data = self.model_dump(exclude={"api_key"})
+        if "logo_url" not in self.model_fields_set:
+            data.pop("logo_url")
         if not data["allowed_domains"]:
             data["allowed_domains"] = [urlsplit(self.website_url).hostname]
         if "api_key" in self.model_fields_set:
@@ -286,8 +301,45 @@ async def bookings(bot_id: UUID, offset: int = 0):
     return list(map(dict, rows))
 
 
+def preview_signature(bot_id, expires):
+    return hmac.digest(
+        os.environ["ADMIN_TOKEN"].encode(), f"{bot_id}:{expires}".encode(), "sha256"
+    ).hex()
+
+
+@admin.post("/{bot_id}/preview")
+async def issue_preview(bot_id: UUID):
+    await require_bot(bot_id, "id")
+    expires = int(time.time()) + 1800
+    return {"preview": f"{expires}.{preview_signature(bot_id, expires)}"}
+
+
+@admin.put("/{bot_id}/embed")
+async def enable_embed(request: Request, bot_id: UUID, enabled: bool):
+    if request.state.owner is not None:
+        raise HTTPException(403, "Only operators can change installation access.")
+    if not await app.state.pool.fetchval(
+        "UPDATE bots SET embed_enabled=$2 WHERE id=$1 RETURNING id", bot_id, enabled
+    ):
+        raise HTTPException(404, "Bot not found.")
+    return {"embed_enabled": enabled}
+
+
 async def widget_bot(request, bot_id):
     bot = await require_bot(bot_id, "*")
+    expires, _, signature = request.query_params.get("preview", "").partition(".")
+    if (
+        expires.isascii()
+        and expires.isdecimal()
+        and len(expires) <= 12
+        and int(expires) >= time.time()
+        and hmac.compare_digest(
+            signature.encode(), preview_signature(bot_id, expires).encode()
+        )
+    ):
+        return bot
+    if not bot["embed_enabled"]:
+        raise HTTPException(403, "Website installation is locked.")
     raw = request.headers.get("origin") or request.headers.get("referer", "")
     try:
         parsed = urlsplit(raw)
@@ -373,7 +425,13 @@ async def chat(request: Request, body: Chat):
         try:
             async with asyncio.timeout(120):
                 async for token in answer(app.state.pool, app.state.http, bot, body):
-                    yield "data: " + json.dumps({"text": token}) + "\n\n"
+                    yield (
+                        "data: "
+                        + json.dumps(
+                            token if isinstance(token, dict) else {"text": token}
+                        )
+                        + "\n\n"
+                    )
             yield 'data: {"done":true}\n\n'
         except httpx.HTTPStatusError as exc:
             operation = exc.request.url.path.rsplit(":", 1)[-1]

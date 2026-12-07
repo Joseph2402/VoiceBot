@@ -40,6 +40,18 @@ def product_chunk(url, title, description, fields):
     return url, "product", content[:12000], metadata
 
 
+def product_image(value, base):
+    if isinstance(value, list):
+        value = next(iter(value), None)
+    if isinstance(value, dict):
+        value = value.get("src") or value.get("url") or value.get("contentUrl")
+    if isinstance(value, str):
+        url = urljoin(base, value)
+        if urlsplit(url).scheme == "https":
+            return url
+    return None
+
+
 def structured_products(soup, url):
     for script in soup.select('script[type="application/ld+json"]'):
         try:
@@ -59,6 +71,7 @@ def structured_products(soup, url):
                     p["name"],
                     p.get("description"),
                     {
+                        "image_url": product_image(p.get("image"), url),
                         "sku": offer.get("sku", p.get("sku")),
                         "price": offer.get("price"),
                         "currency": offer.get("priceCurrency"),
@@ -132,6 +145,7 @@ async def shopify(client, site, limit):
                     p["title"],
                     p.get("body_html"),
                     {
+                        "image_url": product_image(p.get("images"), root),
                         "variant": v.get("title"),
                         "price": v.get("price"),
                         "currency": v.get("currency") or p.get("currency") or currency,

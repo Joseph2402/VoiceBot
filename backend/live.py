@@ -36,6 +36,8 @@ async def conversation(socket, pool, bot):
                     "setup": {
                         "model": "models/" + os.getenv("LIVE_MODEL", "gemini-4-live"),
                         "generationConfig": {"responseModalities": ["AUDIO"]},
+                        "inputAudioTranscription": {},
+                        "outputAudioTranscription": {},
                         "systemInstruction": {"parts": [{"text": prompt}]},
                     }
                 }
@@ -67,6 +69,16 @@ async def conversation(socket, pool, bot):
         async def speaker():
             async for packet in upstream:
                 content = json.loads(packet).get("serverContent", {})
+                for field, role in (
+                    ("inputTranscription", "user"),
+                    ("outputTranscription", "assistant"),
+                ):
+                    if text := content.get(field, {}).get("text"):
+                        await socket.send_text(
+                            json.dumps({"transcript": text, "role": role})
+                        )
+                if content.get("turnComplete"):
+                    await socket.send_text("turn-complete")
                 if content.get("interrupted"):
                     await socket.send_text("interrupted")
                 for part in content.get("modelTurn", {}).get("parts", []):

@@ -302,6 +302,24 @@
           grid-column: auto;
         }
       }
+      #test-chat {
+        margin-left: 8px;
+      }
+      #installation {
+        background: var(--surface);
+        padding: 20px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+      }
+      #embed-status {
+        margin: 8px 0 14px;
+      }
+      #sign-in {
+        flex-wrap: wrap;
+      }
+      #sign-in label {
+        min-width: 145px;
+      }
     </style>
   </head>
   <body>
@@ -327,9 +345,18 @@
       <div id="login" class="login">
         <div>
           <h2>Workspace sign-in</h2>
-          <p class="hint">Sign in with email and password, or leave email blank to use an operator token.</p>
+          <p class="hint">
+            Sign in with email and password, or leave email blank to use an
+            operator token.
+          </p>
         </div>
-        <form id="sign-in"><label>Email (optional)<input id="email" type="email" autocomplete="username"></label>
+        <form id="sign-in">
+          <label
+            >Email (optional)<input
+              id="email"
+              type="email"
+              autocomplete="username"
+          /></label>
           <label
             >Password or operator token<input
               id="token"
@@ -364,9 +391,13 @@
             <section>
               <h3>Embed on your website</h3>
               <p class="hint">Paste this script before the closing body tag.</p>
-              <pre id="snippet"></pre>
-              <button id="copy">Copy script</button>
-              <button id="test-chat">Test chatbot</button>
+              <div id="installation">
+                <p id="embed-status" class="hint" role="status"></p>
+                <pre id="snippet" hidden></pre>
+                <button id="copy">Copy script</button>
+                <button id="test-chat" class="primary">Test chatbot</button>
+                <button id="toggle-embed" hidden></button>
+              </div>
             </section>
             <section>
               <div class="title-row">
@@ -444,6 +475,17 @@
           ></label>
         </div>
         <p id="form-error" role="alert"></p>
+        <label
+          >Chatbot logo
+          <input
+            id="logo"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+          /><small>Optional, up to 250 KB.</small></label
+        >
+        <label id="remove-logo" hidden
+          ><input id="clear-logo" type="checkbox" /> Remove current logo</label
+        >
         <button class="primary" id="save">Save assistant</button>
       </form>
     </dialog>

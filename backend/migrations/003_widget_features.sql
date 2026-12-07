@@ -1,0 +1,3 @@
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS logo_url text;
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS embed_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE bots ALTER COLUMN embed_enabled SET DEFAULT false;
