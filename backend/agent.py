@@ -237,7 +237,7 @@ async def answer(pool, http, bot, request):
         if call := part.get("functionCall"):
             if call.get("name") == "report_unanswered":
                 yield {"unanswered": True}
-                yield "I couldn't find that in the website information. You can choose Ask a person to leave a message."
+                yield "I couldn't find that in the website information. You can choose Connect to human to leave a message."
                 return
             if call.get("name") != "create_booking":
                 raise ValueError("Unknown tool.")

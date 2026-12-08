@@ -32,12 +32,14 @@
         )
         .slice(-16)
     : [];
+  let humanMode = state.humanMode === true;
+  let activeChat;
   let lastReply = Number(state.lastReply) || 0;
   const persist = () => {
     try {
       localStorage.setItem(
         key,
-        JSON.stringify({ session, history, lastReply }),
+        JSON.stringify({ session, history, lastReply, humanMode }),
       );
     } catch {}
   };
@@ -88,7 +90,7 @@
   .msg{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 20px 12px 0;padding:10px 13px;border-radius:12px;background:var(--soft)}.user{margin:0 0 12px 20px;background:var(--brand);color:var(--onbrand)}
   .msg ul{padding-left:20px;margin:4px 0}.msg a{color:inherit;text-decoration:underline}.status{font-size:14px;color:var(--muted);padding:0 16px}
   form{border-top:1px solid var(--line);padding:12px;display:flex;gap:8px}input{min-width:0;flex:1;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:8px 12px}.send{padding:8px 14px}button:disabled{opacity:.55;cursor:wait}
-  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><button type="button" class="handoff">Ask a person</button><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button type="button" class="voice">Voice</button><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
+  </style><div class="wrap"><section class="panel" role="dialog" aria-label="Website chat" hidden><header><strong></strong><button class="close" aria-label="Close chat">×</button></header><div class="log" role="log" aria-live="polite"></div><div class="status" role="status"></div><button type="button" class="handoff">Connect to human</button><form><input aria-label="Your message" placeholder="Write a message…" maxlength="4000" required><button type="button" class="voice">Voice</button><button class="send">Send</button></form></section><button class="launch" aria-expanded="false">Chat with us</button></div>`;
   const $ = (s) => root.querySelector(s);
   if (/^#[\da-f]{6}$/i.test(cfg.brand_color)) {
     host.style.setProperty("--brand", cfg.brand_color);
@@ -253,6 +255,7 @@
         api + "/api/widget/voice/" + encodeURIComponent(bot) + query,
       );
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("session_id", session);
       socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       socket.onclose = (e) =>
@@ -327,6 +330,17 @@
     }
   };
 
+  function switchToHuman() {
+    humanMode = true;
+    stopVoice?.();
+    $(".voice").hidden = $(".handoff").hidden = true;
+    $("input").placeholder = "Write to the team…";
+    $(".status").textContent =
+      "Human support requested. Team replies will appear here.";
+    persist();
+  }
+  if (humanMode) switchToHuman();
+
   let replyPoll,
     checkingReplies = false;
   async function checkReplies() {
@@ -336,6 +350,7 @@
       const params = new URLSearchParams({
         session_id: session,
         after: lastReply,
+        include_mode: "true",
       });
       if (access) params.set("preview", access);
       const response = await fetch(
@@ -343,7 +358,12 @@
         { signal: lifetime.signal, credentials: "omit" },
       );
       if (!response.ok || $(".panel").hidden || lifetime.signal.aborted) return;
-      for (const reply of await response.json()) {
+      const data = await response.json();
+      if (data.human && !humanMode) {
+        activeChat?.abort();
+        switchToHuman();
+      }
+      for (const reply of data.replies) {
         lastReply = reply.id;
         const content = "Team: " + reply.content;
         message("assistant", content);
@@ -358,15 +378,8 @@
   }
   $(".handoff").onclick = async () => {
     const input = $("input");
-    const text =
-      input.value.trim() ||
-      history.findLast((turn) => turn.role === "user")?.content;
-    if (!text) {
-      $(".status").textContent =
-        "Type a message for the team, then choose Ask a person.";
-      input.focus();
-      return;
-    }
+    const draft = input.value.trim();
+    const text = draft || "The visitor requested human support.";
     $(".handoff").disabled = true;
     try {
       const response = await fetch(
@@ -380,9 +393,13 @@
         },
       );
       if (!response.ok) throw Error();
-      if (input.value.trim() === text) input.value = "";
-      $(".status").textContent =
-        "Message sent to the team. Replies will appear here.";
+      activeChat?.abort();
+      if (draft) {
+        message("user", draft);
+        history = [...history, { role: "user", content: draft }].slice(-16);
+        if (input.value.trim() === draft) input.value = "";
+      }
+      switchToHuman();
     } catch {
       $(".status").textContent = "Could not reach the team. Try again.";
     } finally {
@@ -411,6 +428,7 @@
       "abort",
       () => {
         stopVoice?.();
+        activeChat?.abort();
         clearInterval(replyPoll);
         host.remove();
       },
@@ -432,14 +450,16 @@
     message("user", text);
     input.value = "";
     $(".send").disabled = true;
-    $(".status").textContent = "Thinking…";
+    $(".status").textContent = humanMode ? "Sending to the team…" : "Thinking…";
+    const controller = new AbortController();
+    activeChat = controller;
     let reply = "",
       bubble,
       done = false;
     try {
       const res = await fetch(`${api}/api/widget/chat${query}`, {
         method: "POST",
-        signal: lifetime.signal,
+        signal: AbortSignal.any([controller.signal, lifetime.signal]),
         credentials: "omit",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -475,6 +495,7 @@
             render(bubble, reply);
             $(".status").textContent = "";
           }
+          if (packet.human) switchToHuman();
           if (packet.done) done = true;
         }
         if (chunk.done) break;
@@ -484,14 +505,18 @@
       history = [
         ...prior,
         { role: "user", content: text },
-        { role: "assistant", content: reply.slice(0, 12000) },
+        ...(reply
+          ? [{ role: "assistant", content: reply.slice(0, 12000) }]
+          : []),
       ].slice(-16);
       persist();
     } catch (err) {
+      if (controller.signal.aborted || lifetime.signal.aborted) return;
       $(".status").textContent =
         err.message || "Connection failed. Please try again.";
       if (!input.value) input.value = text;
     } finally {
+      activeChat = null;
       $(".send").disabled = false;
       if (!$(".panel").hidden) input.focus();
     }

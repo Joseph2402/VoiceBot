@@ -377,7 +377,8 @@ async def activity(bot_id: UUID):
     )
     inbox = await pool.fetch(
         """SELECT session_id, max(created_at) AS updated_at,
-        max(id) FILTER (WHERE role='handoff') > coalesce(max(id) FILTER (WHERE role='human'),0) AS needs_reply
+        bool_or(role='handoff') AND
+        max(id) FILTER (WHERE role IN ('handoff','user')) > coalesce(max(id) FILTER (WHERE role='human'),0) AS needs_reply
         FROM conversation_messages WHERE bot_id=$1 GROUP BY session_id ORDER BY max(id) DESC LIMIT 25""",
         bot_id,
     )
@@ -557,10 +558,13 @@ async def widget_bot(request, bot_id):
 
 
 @widget.websocket("/voice/{bot_id}")
-async def voice(socket: WebSocket, bot_id: UUID):
+async def voice(socket: WebSocket, bot_id: UUID, session_id: str = ""):
     try:
         bot = await widget_bot(socket, bot_id)
     except HTTPException:
+        await socket.close(code=1008)
+        return
+    if session_id and await human_handoff(bot_id, session_id):
         await socket.close(code=1008)
         return
     if live.slots.locked():
@@ -585,14 +589,22 @@ async def config(request: Request, bot_id: UUID):
     return {k: bot[k] for k in database.PUBLIC_FIELDS.split(", ")}
 
 
+async def human_handoff(bot_id, session_id):
+    return await app.state.pool.fetchval(
+        """SELECT EXISTS(SELECT 1 FROM conversation_messages
+        WHERE bot_id=$1 AND session_id=$2 AND role='handoff')""",
+        bot_id,
+        session_id,
+    )
+
+
 @widget.post("/handoff/{bot_id}")
 async def request_handoff(request: Request, bot_id: UUID, body: InboxMessage):
     await widget_bot(request, bot_id)
     await app.state.pool.execute(
         """INSERT INTO conversation_messages(bot_id,session_id,role,content)
         SELECT $1,$2,'handoff',$3 WHERE NOT EXISTS(
-          SELECT 1 FROM conversation_messages WHERE bot_id=$1 AND session_id=$2 AND role='handoff'
-            AND created_at>now()-interval '1 minute')""",
+          SELECT 1 FROM conversation_messages WHERE bot_id=$1 AND session_id=$2 AND role='handoff')""",
         bot_id,
         body.session_id,
         body.message,
@@ -602,7 +614,11 @@ async def request_handoff(request: Request, bot_id: UUID, body: InboxMessage):
 
 @widget.get("/replies/{bot_id}")
 async def visitor_replies(
-    request: Request, bot_id: UUID, session_id: str, after: int = 0
+    request: Request,
+    bot_id: UUID,
+    session_id: str,
+    after: int = 0,
+    include_mode: bool = False,
 ):
     await widget_bot(request, bot_id)
     rows = await app.state.pool.fetch(
@@ -612,7 +628,10 @@ async def visitor_replies(
         session_id,
         after,
     )
-    return [dict(r) for r in rows]
+    replies = [dict(r) for r in rows]
+    if include_mode:
+        return {"replies": replies, "human": await human_handoff(bot_id, session_id)}
+    return replies
 
 
 class Turn(BaseModel):
@@ -653,6 +672,9 @@ async def chat(request: Request, body: Chat):
                 body.session_id,
                 body.message,
             )
+            if await human_handoff(body.bot_id, body.session_id):
+                yield 'data: {"human":true,"done":true}\n\n'
+                return
             reply = []
             async with asyncio.timeout(120):
                 async for token in answer(app.state.pool, app.state.http, bot, body):
@@ -690,7 +712,7 @@ async def chat(request: Request, body: Chat):
                 exc.response.status_code,
             )
             if exc.response.status_code == 503:
-                yield 'data: {"error":"The AI service is temporarily busy. Try again in a moment or choose Ask a person."}\n\n'
+                yield 'data: {"error":"The AI service is temporarily busy. Try again in a moment or choose Connect to human."}\n\n'
             else:
                 yield 'data: {"error":"Chat is unavailable. Please try again later."}\n\n'
         except Exception as exc:  # noqa: BLE001 - isolate each job or stream failure
