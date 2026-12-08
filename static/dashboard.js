@@ -438,7 +438,7 @@
     const { preview: access } = await api(`/${botId}/preview`, "POST");
     if (selected?.id !== botId) return;
     const script = document.createElement("script");
-    script.src = "/widget.js";
+    script.src = "/widget.js?preview_version=" + Date.now();
     script.dataset.botId = selected.id;
     script.dataset.preview = "true";
     script.dataset.previewAccess = access;

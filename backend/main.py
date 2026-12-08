@@ -741,13 +741,18 @@ async def javascript():
         headers={
             "Access-Control-Allow-Origin": "*",
             "Cross-Origin-Resource-Policy": "cross-origin",
+            "Cache-Control": "no-cache",
         },
     )
 
 
 @app.get("/dashboard.js")
 async def dashboard_script():
-    return FileResponse(STATIC / "dashboard.js", media_type="application/javascript")
+    return FileResponse(
+        STATIC / "dashboard.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/healthz")
