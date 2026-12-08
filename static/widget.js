@@ -471,7 +471,11 @@
       });
       if (!res.ok)
         throw Error(
-          res.status === 429
+          res.status === 403 && preview
+            ? "This preview has expired or lost access. Close it and click Test chatbot again."
+            : res.status === 403
+            ? "Chat is not enabled for this website. Contact the site team for help."
+            : res.status === 429
             ? "Chat is busy. Try again in a minute."
             : "Chat is unavailable. Try again later.",
         );
